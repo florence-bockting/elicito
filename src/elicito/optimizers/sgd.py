@@ -7,8 +7,10 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-import tensorflow as tf
-import tensorflow_probability as tfp  # type: ignore
+import equinox as eqx
+import jax
+import jax.numpy as jnp
+import optax
 
 from elicito._progress import ProgressTable
 from elicito.losses import spread_penalty, total_loss
@@ -18,33 +20,57 @@ from elicito.parameters.methods import get_method
 from elicito.parameters.priors import Priors
 from elicito.types import Parameter, Target, Trainer
 
-tfd = tfp.distributions
-
 logger = logging.getLogger(__name__)
 
 MAX_SKIPPED_STEPS = 5
 """Number of non-finite steps in a row after which training stops."""
 
 
-def _halve_learning_rate(sgd_optimizer: Any) -> None:
+def _with_scale(optimizer: Any) -> Any:
     """
-    Halve the learning rate of the optimizer
+    Chain a scale after the optimizer of the user
+
+    A skipped step halves the scale, which halves every later update. This
+    works for any optax optimizer, also with a learning-rate schedule.
+
+    Parameters
+    ----------
+    optimizer
+        Optax optimizer of the user.
+
+    Returns
+    -------
+    chained :
+        The optimizer, followed by a scale that starts at 1.
+    """
+    return optax.chain(optimizer, optax.inject_hyperparams(optax.scale)(step_size=1.0))
+
+
+def _halve_learning_rate(opt_state: Any) -> Any:
+    """
+    Halve the scale of the chained optimizer
 
     Used after a non-finite step. A smaller step often keeps the next update
     inside the finite region.
 
     Parameters
     ----------
-    sgd_optimizer
-        the optimizer whose learning rate is reduced
+    opt_state
+        State of the optimizer from `_with_scale`.
+
+    Returns
+    -------
+    state :
+        The same state, with the scale halved.
     """
-    lr = sgd_optimizer.learning_rate
-    if hasattr(lr, "assign"):
-        lr.assign(lr * 0.5)
+    inner, scale = opt_state
+    hyperparams = dict(scale.hyperparams)
+    hyperparams["step_size"] = hyperparams["step_size"] * 0.5
+    return inner, scale._replace(hyperparams=hyperparams)
 
 
 def sgd_training(  # noqa: PLR0913, PLR0915
-    expert_elicited_statistics: dict[str, tf.Tensor],
+    expert_elicited_statistics: dict[str, Any],
     prior_model_init: Priors,
     trainer: Trainer,
     optimizer: dict[str, Any],
@@ -100,30 +126,75 @@ def sgd_training(  # noqa: PLR0913, PLR0915
         Training has been stopped because loss value is NAN.
 
     """
-    # set seed
-    tf.random.set_seed(seed)
-
-    # prepare generative model
     prior_model = prior_model_init
-    total_losses = []
-    penalties = []
     kappa = trainer.get("kappa", 0.0)
     hyper_penalty = trainer.get("penalty")
+    method = get_method(trainer["method"])
+    res_dict = method.new_history(prior_model, parameters)
+
+    sgd_optimizer = _with_scale(optimizer["optimizer"])
+    # the float arrays train; the rest (a flow's permutations) stays fixed
+    params, static = eqx.partition(prior_model.init_priors, eqx.is_inexact_array)
+    opt_state = sgd_optimizer.init(params)
+
+    def with_values(values: Any) -> Any:
+        """Return the prior model with these trainable values"""
+        return eqx.tree_at(
+            lambda p: p.init_priors, prior_model, eqx.combine(values, static)
+        )
+
+    def loss_fn(values: Any) -> tuple[Any, tuple[Any, ...]]:
+        # every epoch uses the same seed, so only the values change the loss
+        (train_elicits, prior_sim, model_sim, target_quants) = simulate_and_elicit(
+            prior_model=with_values(values), model=model, targets=targets, seed=seed
+        )
+        (loss, indiv_losses, loss_components_expert, loss_components_training) = (
+            total_loss(
+                elicit_training=train_elicits,
+                elicit_expert=expert_elicited_statistics,
+                targets=targets,
+            )
+        )
+        # keep a non-identified prior away from a point mass
+        penalty = spread_penalty(prior_sim)
+        loss = jnp.squeeze(loss) + kappa * penalty
+        # a term of the user, for example the hierarchy of a prior
+        if hyper_penalty is not None:
+            loss = loss + hyper_penalty(hyperparameter_values(values, parameters))
+        aux = (
+            penalty,
+            indiv_losses,
+            train_elicits,
+            prior_sim,
+            model_sim,
+            target_quants,
+            loss_components_expert,
+            loss_components_training,
+        )
+        return loss, aux
+
+    @eqx.filter_jit
+    def train_step(values: Any, state: Any) -> tuple[Any, ...]:
+        (loss, aux), gradients = jax.value_and_grad(loss_fn, has_aux=True)(values)
+        step_ok = jnp.isfinite(loss)
+        for gradient in jax.tree_util.tree_leaves(gradients):
+            step_ok = step_ok & jnp.all(jnp.isfinite(gradient))
+        updates, new_state = sgd_optimizer.update(gradients, state, values)
+        return (
+            loss,
+            aux,
+            gradients,
+            step_ok,
+            optax.apply_updates(values, updates),
+            new_state,
+        )
+
+    total_losses = []
+    penalties = []
     component_losses = []
     gradients_ep = []
     time_per_epoch = []
 
-    method = get_method(trainer["method"])
-    res_dict = method.new_history(prior_model, parameters)
-
-    # initialize the adam optimizer
-    optimizer_copy = optimizer.copy()
-    init_sgd_optimizer = optimizer["optimizer"]
-    optimizer_copy.pop("optimizer")
-    sgd_optimizer = init_sgd_optimizer.from_config(optimizer_copy)
-
-    # start training loop
-    epochs = tf.range(trainer["epochs"])
     bar = ProgressTable(
         "Training",
         total=trainer["epochs"],
@@ -138,98 +209,47 @@ def sgd_training(  # noqa: PLR0913, PLR0915
     n_skipped = 0
     n_skipped_total = 0
 
-    trainable_vars = method.trainable_variables(prior_model)
-
-    @tf.function(reduce_retracing=True)  # type: ignore [misc]
-    def train_step() -> Any:
-        with tf.GradientTape() as tape:
-            # generate simulations from model
-            (train_elicits, prior_sim, model_sim, target_quants) = simulate_and_elicit(
-                prior_model=prior_model, model=model, targets=targets, seed=seed
-            )
-            # compute total loss as weighted sum
-            (loss, indiv_losses, loss_components_expert, loss_components_training) = (
-                total_loss(
-                    elicit_training=train_elicits,
-                    elicit_expert=expert_elicited_statistics,
-                    targets=targets,
-                )
-            )
-            # keep a non-identified prior away from a point mass
-            penalty = spread_penalty(prior_sim)
-            loss += kappa * penalty
-            # a term of the user, for example the hierarchy of a prior
-            if hyper_penalty is not None:
-                loss += hyper_penalty(hyperparameter_values(trainable_vars, parameters))
-        # compute gradient of loss wrt trainable_variables
-        gradients = tape.gradient(loss, trainable_vars)
-        step_ok = tf.math.is_finite(tf.squeeze(loss))
-        for gradient in gradients:
-            if gradient is not None:
-                step_ok = tf.logical_and(
-                    step_ok, tf.reduce_all(tf.math.is_finite(gradient))
-                )
-        return (
-            loss,
-            penalty,
-            indiv_losses,
-            gradients,
-            step_ok,
-            train_elicits,
-            prior_sim,
-            model_sim,
-            target_quants,
-            loss_components_expert,
-            loss_components_training,
-        )
-
-    @tf.function(reduce_retracing=True)  # type: ignore [misc]
-    def apply_update(gradients: Any) -> None:
-        sgd_optimizer.apply_gradients(zip(gradients, trainable_vars))
-
-    for epoch in epochs:
+    for _ in range(trainer["epochs"]):
         # runtime of one epoch
         epoch_time_start = time.time()
 
+        (loss, aux, gradients, step_ok, new_params, new_state) = train_step(
+            params, opt_state
+        )
         (
-            loss,
             penalty,
             indiv_losses,
-            gradients,
-            step_ok,
             train_elicits,
             prior_sim,
             model_sim,
             target_quants,
             loss_components_expert,
             loss_components_training,
-        ) = train_step()
+        ) = aux
 
         if bool(step_ok):
             n_skipped = 0
-            # update trainable_variables using gradient info with adam
-            # optimizer
-            apply_update(gradients)
+            params, opt_state = new_params, new_state
         else:
             n_skipped += 1
             n_skipped_total += 1
-            _halve_learning_rate(sgd_optimizer)
+            opt_state = _halve_learning_rate(opt_state)
 
-        # time end of epoch
-        epoch_time_end = time.time()
-        epoch_time = epoch_time_end - epoch_time_start
-
+        time_per_epoch.append(time.time() - epoch_time_start)
         gradients_ep.append(gradients)
-        method.record_epoch(res_dict, prior_sim, trainable_vars, parameters)
+        method.record_epoch(
+            res_dict,
+            prior_sim,
+            method.trainable_variables(with_values(params)),
+            parameters,
+        )
 
         # savings per epoch (independent from chosen method)
-        time_per_epoch.append(epoch_time)
-        total_losses.append(tf.squeeze(loss))
-        penalties.append(tf.squeeze(penalty))
+        total_losses.append(loss)
+        penalties.append(penalty)
         component_losses.append(indiv_losses)
 
-        loss_value = float(tf.squeeze(loss))
-        bar.update(loss=loss_value, skipped=n_skipped_total)
+        bar.update(loss=float(loss), skipped=n_skipped_total)
 
         # the run cannot recover; stop after the epoch has been recorded
         if n_skipped >= MAX_SKIPPED_STEPS:
@@ -271,6 +291,11 @@ def sgd_training(  # noqa: PLR0913, PLR0915
         "loss_tensor_model": loss_components_training,
     }
 
-    method.finalize(res_ep, output_res, gradients_ep, trainable_vars)
+    method.finalize(
+        res_ep,
+        output_res,
+        gradients_ep,
+        method.trainable_variables(with_values(params)),
+    )
 
     return res_ep, output_res

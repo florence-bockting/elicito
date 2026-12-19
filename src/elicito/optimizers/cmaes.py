@@ -8,8 +8,8 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 import cma  # type: ignore [import-untyped]
+import jax.numpy as jnp
 import numpy as np
-import tensorflow as tf
 
 from elicito._progress import ProgressTable
 from elicito.losses import spread_penalty
@@ -45,7 +45,7 @@ CMAES = "cmaes"
 
 
 def cma_search(  # noqa: PLR0913
-    expert_elicited_statistics: dict[str, tf.Tensor],
+    expert_elicited_statistics: dict[str, Any],
     parameters: list[Parameter],
     trainer: Trainer,
     model: Callable[..., Any],
@@ -269,7 +269,7 @@ def _step_size(
 
 
 def cma_training(  # noqa: PLR0913, PLR0915
-    expert_elicited_statistics: dict[str, tf.Tensor],
+    expert_elicited_statistics: dict[str, Any],
     prior_model_init: Any,
     trainer: Trainer,
     optimizer: dict[str, Any],
@@ -304,7 +304,7 @@ def cma_training(  # noqa: PLR0913, PLR0915
         Elicited statistics of the expert.
 
     prior_model_init
-        Initialized prior model. Its variables hold the start value.
+        Initialized prior model. Its trainable values hold the start value.
 
     trainer
         Settings for the optimization phase. ``epochs`` is read as the budget
@@ -343,16 +343,11 @@ def cma_training(  # noqa: PLR0913, PLR0915
         Results of the best point found (results).
 
     """
-    tf.random.set_seed(seed)
-
     prior_model = prior_model_init
     method = methods.get_method(trainer["method"])
     res_dict = method.new_history(prior_model, parameters)
-    # the same objects during the whole run, so an assignment reaches the
-    # prior model
-    variables = method.trainable_variables(prior_model)
-
-    start = [float(var.numpy()) for var in variables]
+    names = variable_names(method.trainable_variables(prior_model))
+    start = [float(prior_model.init_priors[name]) for name in names]
     budget = int(trainer["epochs"])
 
     options: dict[str, Any] = {
@@ -369,18 +364,20 @@ def cma_training(  # noqa: PLR0913, PLR0915
     # name, so a partial `sigma0` overrides the box one coordinate at a time
     sigma0, stds = _step_size(
         optimizer.get("sigma0", default_sigma0),
-        variable_names(variables),
+        names,
         default_sigma0,
     )
     if stds is not None:
         options["CMA_stds"] = stds
 
-    def assign(values: Any) -> None:
-        for var, value in zip(variables, values):
-            var.assign(tf.constant(float(value), dtype=var.dtype))
+    def as_values(vector: Any) -> dict[str, Any]:
+        """One trainable value per hyperparameter, out of a CMA-ES vector"""
+        return {
+            name: jnp.asarray(float(value), dtype=jnp.float32)
+            for name, value in zip(names, vector)
+        }
 
-    # traced once, then re-used. The graph reads the variables, so `assign`
-    # reaches the next simulation.
+    # compiled once, then re-used for every candidate
     run = search.compile_evaluate(
         prior_model, model, targets, expert_elicited_statistics, seed
     )
@@ -388,8 +385,8 @@ def cma_training(  # noqa: PLR0913, PLR0915
     kappa = trainer.get("kappa", 0.0)
     hyper_penalty = trainer.get("penalty")
 
-    def objective(values: Any) -> tuple[float, dict[str, Any]]:
-        assign(values)
+    def objective(vector: Any) -> tuple[float, dict[str, Any]]:
+        values = as_values(vector)
         value, output = search.evaluate(
             prior_model=prior_model,
             expert_elicited_statistics=expert_elicited_statistics,
@@ -397,6 +394,7 @@ def cma_training(  # noqa: PLR0913, PLR0915
             targets=targets,
             seed=seed,
             run=run,
+            values=values,
         )
         # the penalty enters the score of the search, not the recorded loss.
         # A failed point already carries the PENALTY sentinel, and must keep
@@ -405,7 +403,7 @@ def cma_training(  # noqa: PLR0913, PLR0915
             if kappa:
                 value += kappa * float(spread_penalty(output["prior_samples"]))
             if hyper_penalty is not None:
-                hyper = hyperparameter_values(variables, parameters)
+                hyper = hyperparameter_values(values, parameters)
                 value += float(hyper_penalty(hyper))
         return value, output
 
@@ -449,14 +447,16 @@ def cma_training(  # noqa: PLR0913, PLR0915
 
         # the history point is the best candidate of this generation. Its
         # loss and its hyperparameter values then describe the same point.
-        assign(leader["values"])
         method.record_epoch(
-            res_dict, leader["output"]["prior_samples"], variables, parameters
+            res_dict,
+            leader["output"]["prior_samples"],
+            as_values(leader["values"]),
+            parameters,
         )
         # the history keeps the score of the search, not the raw loss. A
         # point whose forward simulation overflows carries a small raw loss,
         # and would else read as progress.
-        total_losses.append(tf.cast(leader["value"], leader["output"]["loss"].dtype))
+        total_losses.append(jnp.asarray(leader["value"], dtype=jnp.float32))
         component_losses.append(leader["output"]["loss_component"])
         penalties.append(spread_penalty(leader["output"]["prior_samples"]))
         time_per_epoch.append(time.time() - generation_time_start)
@@ -492,6 +492,6 @@ def cma_training(  # noqa: PLR0913, PLR0915
         key: output[key] for key in output if key not in ("loss", "loss_component")
     }
 
-    method.finalize(res_ep, output_res, [], variables)
+    method.finalize(res_ep, output_res, [], as_values(final))
 
     return res_ep, output_res

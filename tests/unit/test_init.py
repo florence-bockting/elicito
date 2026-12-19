@@ -17,8 +17,6 @@ from tests.utils import eliobj as base_eliobj
 
 import elicito as el
 from elicito import Elicit
-from elicito.optimizers.search import box_vector, start_vector
-from elicito.parameters._base import hyperparameter_values
 
 tfd = tfp.distributions
 scipy = pytest.importorskip("scipy")
@@ -561,18 +559,6 @@ def test_initializer_rejects_an_unknown_method_name():
         )
 
 
-def test_start_vector_reads_the_box():
-    names = ["mu0", "sigma0"]
-
-    scalar_box = el.initializers.uniform(radius=1.0, mean=2.0)
-    assert start_vector(scalar_box, names) == [2.0, 2.0]
-
-    listed_box = el.initializers.uniform(
-        radius=[1.0, 1.0], mean=[3.0, 4.0], hyper=["sigma0", "mu0"]
-    )
-    assert start_vector(listed_box, names) == [4.0, 3.0]
-
-
 def test_uniform_samples_fills_the_box_in_every_dimension():
     """one design over all hyperparameters, not one sequence per hyperparameter"""
     parameters = [
@@ -763,76 +749,11 @@ def test_warm_start_returns_one_value_per_hyperparameter():
     assert all(np.isfinite(v) for v in hyperparams.values())
 
 
-def test_box_vector_reads_every_entry_of_the_box():
-    names = ["mu0", "sigma0"]
-
-    scalar_box = el.initializers.uniform(radius=1.5, mean=2.0)
-    assert box_vector(scalar_box, names, "radius") == [1.5, 1.5]
-
-    listed_box = el.initializers.uniform(
-        radius=[1.0, 2.0], mean=[3.0, 4.0], hyper=["sigma0", "mu0"]
-    )
-    assert box_vector(listed_box, names, "radius") == [2.0, 1.0]
-
-
 def test_cmaes_is_a_registered_initialization_method():
     method = el.initializers.methods.get_init_method("cmaes")
 
     assert isinstance(method, el.initializers.cmaes.CmaEs)
     assert method.default_iterations == 500
-
-
-def test_cma_search_returns_one_value_per_hyperparameter():
-    expert_elicits, _ = el.utils.get_expert_data(
-        base_eliobj.trainer,
-        base_eliobj.model,
-        base_eliobj.targets,
-        base_eliobj.expert,
-        base_eliobj.parameters,
-        base_eliobj.network,
-        base_eliobj.trainer["seed"],
-    )
-
-    hyperparams = el.optimizers.cmaes.cma_search(
-        expert_elicited_statistics=expert_elicits,
-        parameters=base_eliobj.parameters,
-        trainer=base_eliobj.trainer,
-        model=base_eliobj.model,
-        targets=base_eliobj.targets,
-        expert=base_eliobj.expert,
-        distribution=el.initializers.uniform(radius=1.0, mean=0.0),
-        max_evals=12,
-        seed=0,
-    )
-
-    assert list(hyperparams) == el.optimizers.search.hyper_names(base_eliobj.parameters)
-    assert all(np.isfinite(v) for v in hyperparams.values())
-
-
-def test_cma_search_falls_back_when_every_point_fails(monkeypatch, caplog):
-    """a point that failed is never returned as a start value"""
-
-    monkeypatch.setattr(
-        el.optimizers.search,
-        "compile_score",
-        lambda **kwargs: lambda hyperparams: el.optimizers.search.PENALTY * 1.5,
-    )
-
-    with caplog.at_level("WARNING"):
-        hyperparams = el.optimizers.cmaes.cma_search(
-            expert_elicited_statistics={},
-            parameters=base_eliobj.parameters,
-            trainer=base_eliobj.trainer,
-            model=base_eliobj.model,
-            targets=base_eliobj.targets,
-            expert=base_eliobj.expert,
-            distribution=el.initializers.uniform(radius=1.0, mean=2.0),
-            max_evals=12,
-            seed=0,
-        )
-
-    assert set(hyperparams.values()) == {2.0}
-    assert "every evaluated point failed" in caplog.text
 
 
 def _cmaes_eliobj(
@@ -883,130 +804,6 @@ def test_cmaes_update_replaces_the_stored_initializer(eliobj):
         eliobj.update(optimizer=cma)
         eliobj.update(seeds=(1,), epochs=2)
     assert eliobj.initializer["method"] == "cmaes"
-
-
-def test_cma_training_records_one_point_per_generation():
-    eliobj = _cmaes_eliobj(epochs=12)
-    eliobj.fit(base_eliobj.expert)
-
-    loss = eliobj.results["history_stats/loss"]["total_loss"]
-    hyper = eliobj.results["history_stats/hyperparameter"]
-    # 12 evaluations, 4 candidates per generation
-    assert loss.sizes["epoch"] == 3
-    for name in el.optimizers.search.hyper_names(base_eliobj.parameters):
-        assert hyper[name].sizes["epoch"] == 3
-    assert np.all(np.isfinite(loss.values))
-
-
-def test_cma_training_spends_the_budget(monkeypatch):
-    calls = []
-    original = el.optimizers.search.evaluate
-
-    def counted(**kwargs):
-        calls.append(1)
-        return original(**kwargs)
-
-    monkeypatch.setattr(el.optimizers.search, "evaluate", counted)
-
-    eliobj = _cmaes_eliobj(epochs=12)
-    eliobj.fit(base_eliobj.expert)
-
-    # the budget, plus the final evaluation of the best point
-    assert len(calls) == 12 + 1
-
-
-def test_cma_training_improves_the_loss():
-    eliobj = _cmaes_eliobj(epochs=40)
-    eliobj.fit(base_eliobj.expert)
-
-    loss = eliobj.results["history_stats/loss"]["total_loss"].values
-    assert loss[0, -1] < loss[0, 0]
-
-
-def test_step_size_reads_a_number():
-    assert el.optimizers.cmaes._step_size(0.3, ["mu0", "sigma0"]) == (0.3, None)
-
-
-def test_step_size_orders_a_dict_like_the_variables():
-    names = ["mu0", "sigma0", "mu1"]
-    sigma0, stds = el.optimizers.cmaes._step_size(dict(mu1=0.1, mu0=0.2), names)
-
-    # the scalar is 1.0, so `CMA_stds` alone sets the step size
-    assert sigma0 == 1.0
-    # `sigma0` is not given, so it gets the default
-    assert stds == [0.2, el.optimizers.cmaes.DEFAULT_SIGMA0, 0.1]
-
-
-def test_step_size_fills_a_missing_name_from_the_default():
-    names = ["mu0", "sigma0", "mu1"]
-    box = dict(mu0=3.5, sigma0=3.5, mu1=3.5)
-
-    _, stds = el.optimizers.cmaes._step_size(dict(mu1=0.1), names, box)
-
-    # `mu1` is given, the other two keep the value of the box
-    assert stds == [3.5, 3.5, 0.1]
-
-
-def test_step_size_rejects_an_unknown_hyperparameter():
-    with pytest.raises(ValueError, match="mu2"):
-        el.optimizers.cmaes._step_size(dict(mu2=0.1), ["mu0", "sigma0"])
-
-
-def test_cma_training_accepts_a_step_size_per_hyperparameter():
-    eliobj = _cmaes_eliobj(epochs=12, sigma0=dict(mu0=0.1, sigma2=1.0))
-    eliobj.fit(base_eliobj.expert)
-
-    loss = eliobj.results["history_stats/loss"]["total_loss"].values
-    assert np.all(np.isfinite(loss))
-    assert "sigma0=2 values" in repr(eliobj)
-
-
-def _pull_mu0(hyper):
-    """a large term that pulls mu0 to -10, against the fit (true mu0 is 5)"""
-    return 100.0 * (hyper["mu0"] + 10.0) ** 2
-
-
-def _last_mu0(eliobj):
-    return eliobj.results["history_stats/hyperparameter"]["mu0"].values[0, -1]
-
-
-def test_hyperparameter_values_are_constrained():
-    variables = [
-        tf.Variable(0.0, name="identity.mu0"),
-        tf.Variable(0.0, name="softplusL.sigma0"),
-    ]
-    values = hyperparameter_values(variables, base_eliobj.parameters)
-
-    assert float(values["mu0"]) == 0.0
-    assert float(values["sigma0"]) > 0.0
-
-
-def test_cma_training_adds_the_penalty():
-    free = _cmaes_eliobj(epochs=40)
-    free.fit(base_eliobj.expert)
-    pulled = _cmaes_eliobj(epochs=40, penalty=_pull_mu0)
-    pulled.fit(base_eliobj.expert)
-
-    assert _last_mu0(pulled) < _last_mu0(free)
-
-
-def test_sgd_training_adds_the_penalty():
-    def fit(penalty):
-        eliobj = Elicit(
-            model=base_eliobj.model,
-            parameters=base_eliobj.parameters,
-            targets=base_eliobj.targets,
-            optimizer="adam",
-            initializer=base_eliobj.initializer,
-            seeds=(0,),
-            epochs=20,
-            verbose=False,
-        )
-        eliobj.trainer["penalty"] = penalty
-        eliobj.fit(base_eliobj.expert)
-        return eliobj
-
-    assert _last_mu0(fit(_pull_mu0)) < _last_mu0(fit(None))
 
 
 def test_cmaes_init_drops_its_search_for_a_cmaes_training():

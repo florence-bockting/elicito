@@ -1,0 +1,347 @@
+"""
+Unittests for the training: gradient descent, CMA-ES and the search helpers
+"""
+
+import jax.numpy as jnp
+import numpy as np
+import numpyro.distributions as dist
+import optax
+import pytest
+
+import elicito as el
+from elicito import _settings
+from elicito.optimizers import cmaes, search
+from elicito.optimizers.sgd import (
+    MAX_SKIPPED_STEPS,
+    _halve_learning_rate,
+    _with_scale,
+    sgd_training,
+)
+from elicito.parameters.priors import Priors
+from elicito.specs import _name_priors
+from elicito.utils import get_expert_data
+
+X = jnp.array([-1.0, 0.0, 1.0])
+PARAMETERS = _name_priors(
+    {
+        "beta0": el.prior(dist.Normal, loc="mu0", scale="sigma0"),
+        "sigma": el.prior(dist.HalfNormal, scale="sigma1"),
+    }
+)
+DEEP_PARAMETERS = _name_priors({"beta0": el.prior(), "sigma": el.prior(lower=0.0)})
+TARGETS = [el.quantiles("ypred", probs=(0.1, 0.25, 0.5, 0.75, 0.9))]
+EXPERT = el.expert.simulator(
+    {"beta0": dist.Normal(3.0, 0.5), "sigma": dist.HalfNormal(1.0)},
+    num_samples=10_000,
+)
+START = {"mu0": 0.0, "sigma0": 0.0, "sigma1": 0.0}
+
+
+def model(beta0, sigma, *, key):
+    return dict(ypred=dist.Normal(beta0 + X, sigma).sample(key))
+
+
+def trainer(epochs, network=None, penalty=None):
+    settings = _settings.trainer(
+        network=network,
+        seeds=(0,),
+        epochs=epochs,
+        B=16,
+        num_samples=100,
+        kappa=0.0,
+        verbose=False,
+    )
+    settings["penalty"] = penalty
+    return settings
+
+
+def expert_data():
+    data, _ = get_expert_data(
+        trainer(1), model, TARGETS, EXPERT, PARAMETERS, None, seed=0
+    )
+    return data
+
+
+def prior(train, parameters=PARAMETERS, network=None):
+    return Priors(
+        ground_truth=False,
+        init_matrix_slice=None if network else START,
+        trainer=train,
+        parameters=parameters,
+        network=network,
+        expert=None,
+        seed=0,
+    )
+
+
+def run_sgd(epochs=50, penalty=None, optimizer=None):
+    train = trainer(epochs, penalty=penalty)
+    return sgd_training(
+        expert_data(),
+        prior(train),
+        train,
+        dict(optimizer=optimizer or optax.adam(0.1)),
+        model,
+        TARGETS,
+        PARAMETERS,
+        seed=0,
+        progress=0,
+    )
+
+
+def run_cmaes(epochs=40, penalty=None, sigma0=0.5):
+    train = trainer(epochs, penalty=penalty)
+    return cmaes.cma_training(
+        expert_data(),
+        prior(train),
+        train,
+        dict(optimizer=cmaes.CMAES, sigma0=sigma0, popsize=4),
+        model,
+        TARGETS,
+        PARAMETERS,
+        seed=0,
+        progress=0,
+    )
+
+
+def losses(history):
+    return [float(jnp.squeeze(v)) for v in history["loss"]]
+
+
+def pull_mu0(hyper):
+    """A large term that pulls mu0 to -10, against the fit (true mu0 is 3)"""
+    return 100.0 * (hyper["mu0"] + 10.0) ** 2
+
+
+def first_update(optimizer, state=None):
+    """Update of a gradient of 1, from a fresh or a given state"""
+    params = jnp.array(0.0)
+    state = optimizer.init(params) if state is None else state
+    updates, _ = optimizer.update(jnp.array(1.0), state, params)
+    return float(updates)
+
+
+def test_sgd_lowers_the_loss():
+    history, _ = run_sgd()
+    assert len(history["loss"]) == 50
+    assert losses(history)[-1] < losses(history)[0]
+
+
+def test_sgd_lowers_the_loss_of_a_deep_prior():
+    network = el.flow(num_layers=2, width=16, depth=1)
+    train = trainer(30, network=network)
+    history, _ = sgd_training(
+        expert_data(),
+        prior(train, DEEP_PARAMETERS, network),
+        train,
+        dict(optimizer=optax.adam(0.01)),
+        model,
+        TARGETS,
+        DEEP_PARAMETERS,
+        seed=0,
+        progress=0,
+    )
+    assert losses(history)[-1] < losses(history)[0]
+
+
+def test_sgd_skips_every_step_of_a_nan_loss_and_stops():
+    history, results = run_sgd(penalty=lambda hyper: jnp.nan)
+
+    assert len(history["loss"]) == MAX_SKIPPED_STEPS
+    # no step was applied, so the values are still the start values
+    for weight in results["learned_weights"].values():
+        np.testing.assert_array_equal(weight, 0.0)
+
+
+@pytest.mark.parametrize(
+    "learning_rate", [0.1, optax.exponential_decay(0.1, 100, 0.5)], ids=str
+)
+def test_a_halved_scale_halves_the_update(learning_rate):
+    optimizer = _with_scale(optax.adam(learning_rate))
+    state = optimizer.init(jnp.array(0.0))
+
+    assert first_update(optimizer, state) == pytest.approx(-0.1, rel=1e-5)
+    halved = _halve_learning_rate(state)
+    assert first_update(optimizer, halved) == pytest.approx(-0.05, rel=1e-5)
+
+
+def test_the_same_seed_gives_the_same_loss_history():
+    assert losses(run_sgd(epochs=5)[0]) == losses(run_sgd(epochs=5)[0])
+
+
+def test_sgd_adds_the_penalty():
+    free, _ = run_sgd(epochs=20)
+    pulled, _ = run_sgd(epochs=20, penalty=pull_mu0)
+    assert pulled["hyperparameter"]["mu0"][-1] < free["hyperparameter"]["mu0"][-1]
+
+
+def test_cma_training_lowers_the_loss():
+    history, _ = run_cmaes()
+    assert losses(history)[-1] < losses(history)[0]
+
+
+def test_cma_training_records_one_point_per_generation():
+    history, _ = run_cmaes(epochs=12)
+    # 12 evaluations in generations of 4
+    assert len(history["loss"]) == 3
+    assert len(history["hyperparameter"]["mu0"]) == 1 + 3
+
+
+def test_cma_training_spends_the_budget(monkeypatch):
+    calls = []
+    original = search.evaluate
+
+    def counted(**kwargs):
+        calls.append(1)
+        return original(**kwargs)
+
+    monkeypatch.setattr(search, "evaluate", counted)
+    run_cmaes(epochs=12)
+
+    # the budget, plus the final evaluation of the best point
+    assert len(calls) == 12 + 1
+
+
+def test_cma_training_accepts_a_step_size_per_hyperparameter():
+    history, _ = run_cmaes(epochs=12, sigma0=dict(mu0=0.1, sigma1=1.0))
+    assert np.all(np.isfinite(losses(history)))
+
+
+def test_cma_training_adds_the_penalty():
+    free, _ = run_cmaes()
+    pulled, _ = run_cmaes(penalty=pull_mu0)
+    assert pulled["hyperparameter"]["mu0"][-1] < free["hyperparameter"]["mu0"][-1]
+
+
+def test_the_compiled_evaluation_equals_the_plain_one():
+    train = trainer(1)
+    prior_model = prior(train)
+    data = expert_data()
+    plain, _ = search.evaluate(
+        prior_model=prior_model,
+        expert_elicited_statistics=data,
+        model=model,
+        targets=TARGETS,
+        seed=0,
+    )
+    run = search.compile_evaluate(prior_model, model, TARGETS, data, 0)
+
+    compiled, _ = search.evaluate(
+        prior_model=prior_model,
+        expert_elicited_statistics=data,
+        model=model,
+        targets=TARGETS,
+        seed=0,
+        run=run,
+    )
+
+    assert compiled == pytest.approx(plain, rel=1e-4)
+
+
+def test_cma_search_returns_one_finite_value_per_hyperparameter():
+    hyperparams = cmaes.cma_search(
+        expert_elicited_statistics=expert_data(),
+        parameters=PARAMETERS,
+        trainer=trainer(1),
+        model=model,
+        targets=TARGETS,
+        expert=EXPERT,
+        distribution=el.initializers.uniform(radius=1.0, mean=0.0),
+        max_evals=12,
+        seed=0,
+    )
+    assert list(hyperparams) == search.hyper_names(PARAMETERS)
+    assert all(np.isfinite(v) for v in hyperparams.values())
+
+
+def test_cma_search_falls_back_when_every_point_fails(monkeypatch, caplog):
+    """A point that failed is never returned as a start value"""
+    monkeypatch.setattr(
+        search,
+        "compile_score",
+        lambda **kwargs: lambda hyperparams: search.PENALTY * 1.5,
+    )
+    with caplog.at_level("WARNING"):
+        hyperparams = cmaes.cma_search(
+            expert_elicited_statistics={},
+            parameters=PARAMETERS,
+            trainer=trainer(1),
+            model=model,
+            targets=TARGETS,
+            expert=EXPERT,
+            distribution=el.initializers.uniform(radius=1.0, mean=2.0),
+            max_evals=12,
+            seed=0,
+        )
+    assert set(hyperparams.values()) == {2.0}
+    assert "every evaluated point failed" in caplog.text
+
+
+def test_step_size_reads_a_number():
+    assert cmaes._step_size(0.3, ["mu0", "sigma0"]) == (0.3, None)
+
+
+def test_step_size_orders_a_dict_like_the_variables():
+    names = ["mu0", "sigma0", "mu1"]
+    sigma0, stds = cmaes._step_size(dict(mu1=0.1, mu0=0.2), names)
+
+    # the scalar is 1.0, so `CMA_stds` alone sets the step size
+    assert sigma0 == 1.0
+    # `sigma0` is not given, so it gets the default
+    assert stds == [0.2, cmaes.DEFAULT_SIGMA0, 0.1]
+
+
+def test_step_size_fills_a_missing_name_from_the_default():
+    names = ["mu0", "sigma0", "mu1"]
+    box = dict(mu0=3.5, sigma0=3.5, mu1=3.5)
+
+    _, stds = cmaes._step_size(dict(mu1=0.1), names, box)
+
+    # `mu1` is given, the other two keep the value of the box
+    assert stds == [3.5, 3.5, 0.1]
+
+
+def test_step_size_rejects_an_unknown_hyperparameter():
+    with pytest.raises(ValueError, match="mu2"):
+        cmaes._step_size(dict(mu2=0.1), ["mu0", "sigma0"])
+
+
+def test_hyper_names_list_a_shared_hyperparameter_once():
+    shared = el.hyper("s", shared=True)
+    parameters = _name_priors(
+        {
+            "a": el.prior(dist.Normal, loc="m0", scale=shared),
+            "b": el.prior(dist.Normal, loc="m1", scale=shared),
+        }
+    )
+    assert search.hyper_names(parameters) == ["m0", "s", "m1"]
+
+
+def test_the_trainable_values_follow_the_hyper_names():
+    trainable = el.parameters.methods.get_method("parametric_prior")
+    values = trainable.trainable_variables(prior(trainer(1)))
+    assert search.variable_names(values) == search.hyper_names(PARAMETERS)
+
+
+def test_start_vector_reads_the_box():
+    names = ["mu0", "sigma0"]
+
+    scalar_box = el.initializers.uniform(radius=1.0, mean=2.0)
+    assert search.start_vector(scalar_box, names) == [2.0, 2.0]
+
+    listed_box = el.initializers.uniform(
+        radius=[1.0, 1.0], mean=[3.0, 4.0], hyper=["sigma0", "mu0"]
+    )
+    assert search.start_vector(listed_box, names) == [4.0, 3.0]
+
+
+def test_box_vector_reads_every_entry_of_the_box():
+    names = ["mu0", "sigma0"]
+
+    scalar_box = el.initializers.uniform(radius=1.5, mean=2.0)
+    assert search.box_vector(scalar_box, names, "radius") == [1.5, 1.5]
+
+    listed_box = el.initializers.uniform(
+        radius=[1.0, 2.0], mean=[3.0, 4.0], hyper=["sigma0", "mu0"]
+    )
+    assert search.box_vector(listed_box, names, "radius") == [2.0, 1.0]

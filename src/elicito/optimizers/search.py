@@ -5,8 +5,9 @@ Objective and search box shared by the derivative-free searches
 from collections.abc import Callable
 from typing import Any
 
+import equinox as eqx
+import jax.numpy as jnp
 import numpy as np
-import tensorflow as tf
 
 from elicito import models
 from elicito.losses import total_loss
@@ -37,7 +38,8 @@ def hyper_names(parameters: list[Parameter]) -> list[str]:
     Returns
     -------
     names :
-        Hyperparameter names, in the order of ``parameters``.
+        Hyperparameter names, in the order of ``parameters``. A shared
+        hyperparameter appears once.
 
     """
     names: list[str] = []
@@ -47,28 +49,29 @@ def hyper_names(parameters: list[Parameter]) -> list[str]:
             continue
         for hyp in hyperparams:
             names.append(hyperparams[hyp]["name"])
-    return names
+    # a shared hyperparameter is one value, so it gets one name
+    return list(dict.fromkeys(names))
 
 
 def variable_names(variables: Any) -> list[str]:
     """
-    Read the hyperparameter name of each trainable variable
+    Read the hyperparameter name of each trainable value
 
-    The prior model names a variable ``"<constraint>.<hyperparameter>"``.
-    The order is the order in which the optimizer reads the variables.
+    The prior model keeps its trainable values in a dict, keyed by
+    hyperparameter name, in the order of `hyper_names`.
 
     Parameters
     ----------
     variables
-        Trainable variables of the prior model.
+        Trainable values of the prior model.
 
     Returns
     -------
     names :
-        One hyperparameter name per variable.
+        One hyperparameter name per value.
 
     """
-    return [str(var.name)[:-2].split(".")[1] for var in variables]
+    return list(variables)
 
 
 def box_vector(box: dict[str, Any], names: list[str], key: str) -> list[float]:
@@ -88,7 +91,7 @@ def start_vector(box: dict[str, Any], names: list[str]) -> list[float]:
 
 def score(  # noqa: PLR0913
     hyperparams: dict[str, Any],
-    expert_elicited_statistics: dict[str, tf.Tensor],
+    expert_elicited_statistics: dict[str, Any],
     parameters: list[Parameter],
     trainer: Trainer,
     model: Callable[..., Any],
@@ -139,7 +142,7 @@ def score(  # noqa: PLR0913
     prior_model = Priors(
         ground_truth=False,
         init_matrix_slice={
-            name: tf.constant(float(value), dtype=tf.float32)
+            name: jnp.asarray(float(value), dtype=jnp.float32)
             for name, value in hyperparams.items()
         },
         trainer=trainer,
@@ -160,11 +163,12 @@ def score(  # noqa: PLR0913
 
 def evaluate(  # noqa: PLR0913
     prior_model: Any,
-    expert_elicited_statistics: dict[str, tf.Tensor],
+    expert_elicited_statistics: dict[str, Any],
     model: Callable[..., Any],
     targets: list[Target],
     seed: int,
     run: Any = None,
+    values: Any = None,
 ) -> tuple[float, dict[str, Any]]:
     """
     Simulate once from a prior model, and score the result
@@ -194,6 +198,10 @@ def evaluate(  # noqa: PLR0913
         Compiled simulation, built by
         [`compile_evaluate`][elicito.optimizers.search.compile_evaluate]. The eager
         path is used if it is not given.
+
+    values
+        Trainable values for ``run``. The default is the values of
+        ``prior_model``.
 
     Returns
     -------
@@ -230,10 +238,10 @@ def evaluate(  # noqa: PLR0913
             indiv_losses,
             loss_components_expert,
             loss_components_training,
-        ) = run()
+        ) = run(prior_model.init_priors if values is None else values)
     # `loss` has shape (1,). NumPy 2.5 rejects `float()` on an array
     # that is not 0-dimensional, so reduce the shape first.
-    value = float(tf.squeeze(loss))
+    value = float(jnp.squeeze(loss))
     # A quantile query hides an overflow, so the loss alone is not enough.
     # One flat failure value would give the search nothing to follow, so
     # grade the penalty by the share of draws that overflow. The search can
@@ -262,25 +270,19 @@ def compile_evaluate(
     prior_model: Any,
     model: Callable[..., Any],
     targets: list[Target],
-    expert_elicited_statistics: dict[str, tf.Tensor],
+    expert_elicited_statistics: dict[str, Any],
     seed: int,
 ) -> Any:
     """
-    Trace the forward simulation and the loss once, and re-use the graph
+    Compile the forward simulation and the loss once, and re-use them
 
-    Eager execution dispatches every operation from Python. The tensors of one
+    Eager execution dispatches every operation from Python. The arrays of one
     simulation are small, so this dispatch, and not the arithmetic, decides the
-    runtime. A traced graph pays the dispatch once. Measured on the human
-    growth model, one simulation with its loss went from 212 ms to 6.6 ms.
+    runtime. A compiled function pays the dispatch once.
 
-    The graph reads the variables of ``prior_model``, so an assignment before
-    the call reaches the next simulation. ``model`` and ``targets`` are read at
+    The compiled function takes the trainable values of ``prior_model``, so
+    each call can score other values. ``model`` and ``targets`` are read at
     trace time. A change to either needs a new compiled function.
-
-    Warning: the caller must not call ``tf.random.set_seed`` in front of the
-    returned function. It clears the kernel caches, and the next call rebuilds
-    the whole graph, which costs 90 ms. The draws repeat without it, because
-    the simulation seeds every distribution itself.
 
     Parameters
     ----------
@@ -302,16 +304,20 @@ def compile_evaluate(
     Returns
     -------
     run :
-        Callable without arguments. It returns the four results of
+        Callable of the trainable values. It returns the four results of
         [`simulate_and_elicit`][elicito.models.simulate_and_elicit], followed by
         the four results of [`total_loss`][elicito.losses.total_loss].
 
     """
+    static = eqx.partition(prior_model.init_priors, eqx.is_inexact_array)[1]
 
-    @tf.function(reduce_retracing=True)  # type: ignore [misc]
-    def run() -> Any:
+    @eqx.filter_jit
+    def run(values: Any) -> Any:
+        current = eqx.tree_at(
+            lambda p: p.init_priors, prior_model, eqx.combine(values, static)
+        )
         (elicited, prior_sim, model_sim, target_quantities) = (
-            models.simulate_and_elicit(prior_model, model, targets, seed)
+            models.simulate_and_elicit(current, model, targets, seed)
         )
         (loss, indiv_losses, loss_components_expert, loss_components_training) = (
             total_loss(
@@ -335,7 +341,7 @@ def compile_evaluate(
 
 
 def compile_score(  # noqa: PLR0913
-    expert_elicited_statistics: dict[str, tf.Tensor],
+    expert_elicited_statistics: dict[str, Any],
     parameters: list[Parameter],
     trainer: Trainer,
     model: Callable[..., Any],
@@ -386,7 +392,7 @@ def compile_score(  # noqa: PLR0913
     names = hyper_names(parameters)
     prior_model = Priors(
         ground_truth=False,
-        init_matrix_slice=dict.fromkeys(names, tf.constant(0.0, dtype=tf.float32)),
+        init_matrix_slice=dict.fromkeys(names, jnp.array(0.0)),
         trainer=trainer,
         parameters=parameters,
         network=None,
@@ -400,8 +406,10 @@ def compile_score(  # noqa: PLR0913
     )
 
     def scorer(hyperparams: dict[str, Any]) -> float:
-        for var, name in zip(variables, var_names):
-            var.assign(tf.constant(float(hyperparams[name]), dtype=var.dtype))
+        values = {
+            name: jnp.asarray(float(hyperparams[name]), dtype=jnp.float32)
+            for name in var_names
+        }
         (value, _) = evaluate(
             prior_model=prior_model,
             expert_elicited_statistics=expert_elicited_statistics,
@@ -409,6 +417,7 @@ def compile_score(  # noqa: PLR0913
             targets=targets,
             seed=seed,
             run=run,
+            values=values,
         )
         return value
 
