@@ -955,10 +955,12 @@ class Elicit:
             "pool": None,
             "model": _panel.Model(self.model, n, not partial, correlations),
             "targets": _panel.targets(self.targets, n),
-            "parameters": _panel.parameters(self.parameters, n, pool["over"])
-            if partial
-            else self.parameters,
         }
+        if partial:
+            inputs["parameters"] = {
+                param["name"]: param
+                for param in _panel.parameters(self.parameters, n, pool["over"])
+            }
         if not partial:
             joint = self._fit_joint(inputs, answers, None)
             return Panel(names, pool, self.parameters, joint=joint, eliobj=self)

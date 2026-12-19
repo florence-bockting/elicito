@@ -5,14 +5,12 @@ import inspect
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal
 
+import jax
 import jax.numpy as jnp
 import numpy as np
-import tensorflow as tf
-import tensorflow_probability as tfp  # type: ignore
 import xarray as xr
 
 from elicito import _panel, losses, models, plots
-from elicito.parameters._base import seed_pair
 from elicito.types import Parameter, Target
 
 if TYPE_CHECKING:
@@ -465,19 +463,17 @@ class Panel:
             raise ValueError(msg)
         values = self.hyperparameters()
         tau = self.tau or {}
-        seeds = tfp.random.split_seed(
-            seed_pair(seed), n=len(tau) + len(self._parameters), salt="population"
-        )
+        keys = jax.random.split(jax.random.key(seed), len(tau) + len(self._parameters))
         # one offset for each name, shared by every parameter that uses it
         offsets = {
-            name: tf.random.stateless_normal((num_samples,), seed=seeds[i]) * spread
+            name: jax.random.normal(keys[i], (num_samples,)) * spread
             for i, (name, spread) in enumerate(tau.items())
         }
         draws = {}
         for i, par in enumerate(self._parameters):
             kwargs = {}
             for key, hyp in par["hyperparams"].items():
-                value = tf.constant(values[hyp["name"]], tf.float32)
+                value = jnp.asarray(values[hyp["name"]], jnp.float32)
                 if hyp["name"] in offsets:
                     value = hyp["constraint"](
                         hyp["unconstrain"](value) + offsets[hyp["name"]]
@@ -486,7 +482,7 @@ class Panel:
             shifted = any(h["name"] in offsets for h in par["hyperparams"].values())
             shape = () if shifted else (num_samples,)
             sample = np.asarray(
-                par["family"](**kwargs).sample(shape, seed=seeds[len(tau) + i])
+                par["family"](**kwargs).sample(keys[len(tau) + i], shape)
             )
             extra = [f"{par['name']}_dim_{k}" for k in range(sample.ndim - 1)]
             dims = ("draw", *extra)

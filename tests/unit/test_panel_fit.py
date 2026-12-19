@@ -2,22 +2,14 @@
 Tests of the fit of a panel of experts
 """
 
+import numpyro.distributions as dist
 import pytest
-import tensorflow_probability as tfp
 
 import elicito as el
 from elicito.elicit import _is_panel
 from elicito.fit import Fit, Panel
 
-tfd = tfp.distributions
-
-PARAMETERS = [
-    el.parameter(
-        name="beta0",
-        family=tfd.Normal,
-        hyperparams=dict(loc=el.hyper("mu0"), scale=el.hyper("sigma0", lower=0)),
-    ),
-]
+PARAMETERS = {"beta0": el.prior(dist.Normal, loc="mu0", scale="sigma0")}
 TARGETS = [el.quantiles("y", probs=(0.25, 0.50, 0.75))]
 EXPERTS = {
     "expert 1": {"y": [-0.7, 0.0, 0.7]},
@@ -25,8 +17,8 @@ EXPERTS = {
 }
 
 
-def _model(prior_samples):
-    return dict(y=prior_samples[..., 0])
+def _model(beta0, *, key):
+    return dict(y=beta0)
 
 
 def _eliobj(pool=None):
@@ -44,7 +36,7 @@ def _eliobj(pool=None):
 
 
 def test_a_dict_of_dicts_is_a_panel():
-    oracle = el.expert.simulator(ground_truth={"beta0": tfd.Normal(0, 1)})
+    oracle = el.expert.simulator(ground_truth={"beta0": dist.Normal(0, 1)})
 
     assert _is_panel(EXPERTS)
     assert not _is_panel(EXPERTS["expert 1"])
@@ -105,7 +97,7 @@ def test_a_panel_takes_an_oracle():
     experts = {
         "expert 1": EXPERTS["expert 1"],
         "oracle": el.expert.simulator(
-            ground_truth={"beta0": tfd.Normal(2.0, 1.0)}, num_samples=1_000
+            ground_truth={"beta0": dist.Normal(2.0, 1.0)}, num_samples=1_000
         ),
     }
     panel = _eliobj(pool=el.partial(over=["mu0"], tau=1.0)).fit(experts)
