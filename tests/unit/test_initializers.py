@@ -318,3 +318,29 @@ def test_warmup_epochs_default_to_zero():
 def test_initializer_rejects_an_unknown_method_name():
     with pytest.raises(ValueError, match="warmstart"):
         el.initializer(method="nelder", iterations=8, distribution=BOX)
+
+
+@pytest.mark.parametrize("method", ["cmaes", "warmstart"])
+def test_a_search_start_keeps_its_values_on_the_unconstrained_scale(method):
+    """The box and the search are unconstrained; no second transform applies"""
+    initializer = el.initializer(method=method, iterations=4, distribution=BOX)
+    # a CMA-ES training skips the search of a CMA-ES start: it reads the box
+    optimizer = dict(optimizer=cmaes.CMAES if method == "cmaes" else optax.adam(0.1))
+    result = resolve_init_method(initializer).propose(
+        expert_elicited_statistics=expert_data(),
+        initializer=initializer,
+        parameters=PARAMETERS,
+        trainer=trainer(),
+        optimizer=optimizer,
+        model=model,
+        targets=TARGETS,
+        network=None,
+        expert=EXPERT,
+        seed=0,
+        progress=0,
+    )
+    raw = result.prior_model.init_priors
+    assert all(np.isfinite(float(value)) for value in raw.values())
+    if method == "cmaes":
+        # the centre of the box, 0, stays 0 on the unconstrained scale
+        assert all(float(value) == 0.0 for value in raw.values())
