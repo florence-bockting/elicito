@@ -7,10 +7,12 @@ import warnings
 from copy import deepcopy
 from functools import partial
 
+import jax
+import jax.numpy as jnp
 import numpy as np
+import numpyro.distributions as dist
+import optax
 import pytest
-import tensorflow as tf
-import tensorflow_probability as tfp
 import xarray as xr
 from numpy import testing as npt
 from tests.utils import eliobj as base_eliobj
@@ -18,32 +20,29 @@ from tests.utils import eliobj as base_eliobj
 import elicito as el
 from elicito import Elicit
 
-tfd = tfp.distributions
 scipy = pytest.importorskip("scipy")
 
 
+def base_priors():
+    """The parameters of the shared fit, as the dict that Elicit takes"""
+    return {p["name"]: p for p in base_eliobj.parameters}
+
+
 class TestModel:
-    def __call__(self, prior_samples):
-        b0 = tfd.Normal(0, 1).sample((3, 3, 1))
-        return dict(prior_samples=prior_samples, b0=b0)
+    def __call__(self, b0, b1, *, key):
+        return dict(b0=b0)
 
 
 @pytest.fixture
 def eliobj():
     return Elicit(
         model=TestModel(),
-        parameters=[
-            el.parameter(
-                name=f"b{i}",
-                family=tfd.Normal,
-                hyperparams=dict(
-                    loc=el.hyper(name=f"mu{i}"), scale=el.hyper(f"sigma{i}")
-                ),
-            )
+        parameters={
+            f"b{i}": el.prior(dist.Normal, loc=f"mu{i}", scale=f"sigma{i}")
             for i in range(2)
-        ],
+        },
         targets=[el.quantiles("b0", probs=(0.5,), loss=el.losses.L2)],
-        optimizer=tf.keras.optimizers.Adam(learning_rate=0.1),
+        optimizer=optax.adam(0.1),
         seeds=(42,),
         epochs=1,
         initializer=el.initializer(
@@ -57,24 +56,40 @@ def eliobj():
 
 @pytest.fixture
 def network():
-    return el.networks.NF(
-        inference_network=el.networks.InvertibleNetwork,
-        network_specs=dict(
-            num_params=2,
-            num_coupling_layers=3,
-            coupling_design="affine",
-            coupling_settings={
-                "dropout": False,
-                "dense_args": {
-                    "units": 128,
-                    "activation": "relu",
-                    "kernel_regularizer": None,
-                },
-                "num_dense": 2,
-            },
-            permutation="fixed",
+    return el.flow()
+
+
+def hierarchical_model(mu, tau, *, key, N, se_y):
+    theta_key, y_key = jax.random.split(key)
+    theta_j = dist.Normal(mu, tau).sample(theta_key, (N,))
+    return dict(y_obs=dist.Normal(theta_j, se_y).sample(y_key))
+
+
+SE_Y = dist.HalfNormal(1.0).sample(jax.random.key(0), (50,))
+SUMMARY_DATA = {"y_obs": [-0.012148, 0.049513, 0.100585, 0.153291, 0.634314]}
+
+
+def hierarchical_eliobj(**settings):
+    return el.Elicit(
+        model=partial(hierarchical_model, N=50, se_y=SE_Y),
+        parameters={
+            "mu": el.prior(dist.Normal, loc="mu_mu", scale="sigma_mu"),
+            "tau": el.prior(dist.HalfNormal, scale="d_tau"),
+        },
+        targets=[
+            el.quantiles(
+                "y_obs",
+                probs=[0.05, 0.25, 0.5, 0.75, 0.95],
+                loss=el.losses.MMD2(kernel="energy"),
+            ),
+        ],
+        optimizer=optax.sgd(0.0),
+        seeds=(123,),
+        epochs=1,
+        initializer=el.initializer(
+            hyperparams=dict(mu_mu=1.0, sigma_mu=0.5, d_tau=0.4)
         ),
-        base_distribution=el.networks.base_normal,
+        **settings,
     )
 
 
@@ -121,7 +136,7 @@ def test_expert_input(eliobj):
         "2."
     )
     with pytest.raises(AssertionError, match=msg2):
-        eliobj.fit(el.expert.simulator(ground_truth={"b0": tfd.Normal(0, 1)}))
+        eliobj.fit(el.expert.simulator(ground_truth={"b0": dist.Normal(0.0, 1.0)}))
 
 
 def test_initializer_network(eliobj, network):
@@ -164,66 +179,6 @@ def test_initializer_network(eliobj, network):
         )
 
 
-def test_network_parameter(eliobj, network):
-    # error due to wrong number of parameters
-    msg = (
-        "The number of model parameters as "
-        "specified in the parameters section, must match the "
-        "number of parameters specified in the network."
-        "Expected 1 but got 2"
-    )
-    with pytest.raises(ValueError, match=msg):
-        eliobj.update(
-            seeds=(123,),
-            epochs=1,
-            initializer=None,
-            network=network,
-            parameters=[
-                el.parameter(
-                    name="b0",
-                    family=tfd.Normal,
-                    hyperparams=dict(
-                        loc=el.hyper(name="mu0"), scale=el.hyper("sigma0")
-                    ),
-                )
-            ],
-        )
-
-
-def test_network_base(eliobj):
-    # error; distribution is not basenormal
-    msg = (
-        "Currently only the standard normal distribution "
-        "is implemented as base distribution. "
-        "See GitHub issue #35."
-    )
-    with pytest.raises(NotImplementedError, match=msg):
-        eliobj.update(
-            seeds=(123,),
-            epochs=1,
-            initializer=None,
-            network=el.networks.NF(
-                inference_network=el.networks.InvertibleNetwork,
-                network_specs=dict(
-                    num_params=2,
-                    num_coupling_layers=3,
-                    coupling_design="affine",
-                    coupling_settings={
-                        "dropout": False,
-                        "dense_args": {
-                            "units": 128,
-                            "activation": "relu",
-                            "kernel_regularizer": None,
-                        },
-                        "num_dense": 2,
-                    },
-                    permutation="fixed",
-                ),
-                base_distribution=tfd.Normal,
-            ),
-        )
-
-
 def test_shared_hyperparameter(eliobj):
     # raise error if same name for hyperparameter
     # but shared is False (default)
@@ -234,31 +189,18 @@ def test_shared_hyperparameter(eliobj):
     )
     with pytest.raises(ValueError, match=re.escape(msg)):
         eliobj.update(
-            parameters=[
-                el.parameter(
-                    name=f"b{i}",
-                    family=tfd.Normal,
-                    hyperparams=dict(
-                        loc=el.hyper(name="mu0"), scale=el.hyper("sigma0")
-                    ),
-                )
+            parameters={
+                f"b{i}": el.prior(dist.Normal, loc="mu0", scale="sigma0")
                 for i in range(2)
-            ]
+            }
         )
 
     # correct; specify shared=True
+    loc, scale = el.hyper("mu0", shared=True), el.hyper("sigma0", shared=True)
     eliobj.update(
-        parameters=[
-            el.parameter(
-                name=f"b{i}",
-                family=tfd.Normal,
-                hyperparams=dict(
-                    loc=el.hyper(name="mu0", shared=True),
-                    scale=el.hyper("sigma0", shared=True),
-                ),
-            )
-            for i in range(2)
-        ]
+        parameters={
+            f"b{i}": el.prior(dist.Normal, loc=loc, scale=scale) for i in range(2)
+        }
     )
 
     for i in range(2):
@@ -292,14 +234,9 @@ def test_initializer_setup(eliobj):
 
 
 def test_hyperparameters(eliobj):
-    # error; as parametric prior needs family and hyperparams arg.
-    msg = (
-        "When using method='parametric_prior', the argument "
-        "'hyperparams' of el.parameter "
-        "cannot be None."
-    )
-    with pytest.raises(ValueError, match=msg):
-        eliobj.update(parameters=[el.parameter(name=f"b{i}") for i in range(2)])
+    # error; a parametric prior needs a family and its hyperparameters
+    with pytest.raises(ValueError, match="needs a family"):
+        eliobj.update(parameters={f"b{i}": el.prior() for i in range(2)})
 
 
 def test_checks_fit():
@@ -320,50 +257,7 @@ def test_checks_fit():
 
 @pytest.mark.parametrize("dry_run", [True, False])
 def test_str_method(dry_run):
-    summary_data = {"y_obs": [-0.012148, 0.049513, 0.100585, 0.153291, 0.634314]}
-
-    class GenerativeModel:
-        def __call__(self, prior_samples, N, se_y):
-            sigma_j = tf.cast(se_y, tf.float32)
-            mu = prior_samples[:, :, 0]
-            tau = prior_samples[:, :, 1]
-
-            theta_j = tfd.Normal(loc=mu, scale=tau).sample(N)
-            y_pred = tfd.Normal(
-                loc=tf.transpose(theta_j, perm=[1, 2, 0]), scale=sigma_j[None, None, :]
-            ).sample()
-
-            return dict(y_obs=y_pred)
-
-    eliobj = el.Elicit(
-        model=partial(GenerativeModel(), N=50, se_y=tfd.Normal(0, 1).sample(50)),
-        parameters=[
-            el.parameter(
-                name="mu",
-                family=tfd.Normal,
-                hyperparams=dict(loc=el.hyper("mu_mu"), scale=el.hyper("sigma_mu")),
-            ),
-            el.parameter(
-                name="tau",
-                family=tfd.Normal,
-                hyperparams=dict(loc=el.hyper("l_tau"), scale=el.hyper("d_tau")),
-            ),
-        ],
-        targets=[
-            el.quantiles(
-                "y_obs",
-                probs=[0.05, 0.25, 0.5, 0.75, 0.95],
-                loss=el.losses.MMD2(kernel="energy"),
-            ),
-        ],
-        optimizer=tf.keras.optimizers.Adam(learning_rate=0.0, clipnorm=1.0),
-        seeds=(123,),
-        epochs=1,
-        initializer=el.initializer(
-            hyperparams=dict(mu_mu=1.0, sigma_mu=0.5, l_tau=0.1, d_tau=0.4)
-        ),
-        dry_run=dry_run,
-    )
+    eliobj = hierarchical_eliobj(dry_run=dry_run)
 
     obs_eliobj = eliobj.__str__()
 
@@ -372,7 +266,7 @@ def test_str_method(dry_run):
     else:
         assert "y_obs -> quantiles" in obs_eliobj
 
-    eliobj.fit(summary_data)
+    eliobj.fit(SUMMARY_DATA)
 
     obs_eliobj2 = eliobj.__str__()
 
@@ -382,49 +276,8 @@ def test_str_method(dry_run):
 
 
 def test_eliobj_fit():
-    summary_data = {"y_obs": [-0.012148, 0.049513, 0.100585, 0.153291, 0.634314]}
-
-    class GenerativeModel:
-        def __call__(self, prior_samples, N, se_y):
-            sigma_j = tf.cast(se_y, tf.float32)
-            mu = prior_samples[:, :, 0]
-            tau = prior_samples[:, :, 1]
-
-            theta_j = tfd.Normal(loc=mu, scale=tau).sample(N)
-            y_pred = tfd.Normal(
-                loc=tf.transpose(theta_j, perm=[1, 2, 0]), scale=sigma_j[None, None, :]
-            ).sample()
-
-            return dict(y_obs=y_pred)
-
-    eliobj = el.Elicit(
-        model=partial(GenerativeModel(), N=50, se_y=tfd.Normal(0, 1).sample(50)),
-        parameters=[
-            el.parameter(
-                name="mu",
-                family=tfd.Normal,
-                hyperparams=dict(loc=el.hyper("mu_mu"), scale=el.hyper("sigma_mu")),
-            ),
-            el.parameter(
-                name="tau",
-                family=tfd.Normal,
-                hyperparams=dict(loc=el.hyper("l_tau"), scale=el.hyper("d_tau")),
-            ),
-        ],
-        targets=[
-            el.quantiles(
-                "y_obs",
-                probs=[0.05, 0.25, 0.5, 0.75, 0.95],
-                loss=el.losses.MMD2(kernel="energy"),
-            ),
-        ],
-        optimizer=tf.keras.optimizers.Adam(learning_rate=0.0, clipnorm=1.0),
-        seeds=(123,),
-        epochs=1,
-        initializer=el.initializer(
-            hyperparams=dict(mu_mu=1.0, sigma_mu=0.5, l_tau=0.1, d_tau=0.4)
-        ),
-    )
+    summary_data = SUMMARY_DATA
+    eliobj = hierarchical_eliobj()
 
     # check parallel fit with specific seeds set by the user
     eliobj1 = deepcopy(eliobj)
@@ -470,32 +323,16 @@ def test_warmup_epochs_changes_candidate_loss():
     """warmup_epochs>0 scores a candidate after training, not at epoch 0"""
     summary_data = {"y_obs": [-1.5, -0.4, 0.1, 0.7, 1.9]}
 
-    class GenerativeModel:
-        def __call__(self, prior_samples, N):
-            mu = prior_samples[:, :, 0]
-            sigma = tf.exp(prior_samples[:, :, 1])
-            y_pred = tfd.Normal(loc=mu, scale=sigma).sample(N)
-            return dict(y_obs=tf.transpose(y_pred, perm=[1, 2, 0]))
+    def model(mu, log_sigma, *, key, N):
+        return dict(y_obs=dist.Normal(mu, jnp.exp(log_sigma)).sample(key, (N,)))
 
     def build(warmup_epochs):
         return el.Elicit(
-            model=partial(GenerativeModel(), N=10),
-            parameters=[
-                el.parameter(
-                    name="mu",
-                    family=tfd.Normal,
-                    hyperparams=dict(
-                        loc=el.hyper("mu_loc"), scale=el.hyper("mu_scale", lower=0)
-                    ),
-                ),
-                el.parameter(
-                    name="log_sigma",
-                    family=tfd.Normal,
-                    hyperparams=dict(
-                        loc=el.hyper("s_loc"), scale=el.hyper("s_scale", lower=0)
-                    ),
-                ),
-            ],
+            model=partial(model, N=10),
+            parameters={
+                "mu": el.prior(dist.Normal, loc="mu_loc", scale="mu_scale"),
+                "log_sigma": el.prior(dist.Normal, loc="s_loc", scale="s_scale"),
+            },
             targets=[
                 el.quantiles(
                     "y_obs",
@@ -503,7 +340,7 @@ def test_warmup_epochs_changes_candidate_loss():
                     loss=el.losses.MMD2(kernel="energy"),
                 ),
             ],
-            optimizer=tf.keras.optimizers.Adam(learning_rate=0.1, clipnorm=1.0),
+            optimizer=optax.chain(optax.clip_by_global_norm(1.0), optax.adam(0.1)),
             seeds=(7,),
             epochs=1,
             verbose=False,
@@ -542,7 +379,7 @@ def _cmaes_eliobj(
     """an eliobj that is fitted with the CMA-ES search instead of a gradient"""
     eliobj = Elicit(
         model=base_eliobj.model,
-        parameters=base_eliobj.parameters,
+        parameters=base_priors(),
         targets=base_eliobj.targets,
         optimizer="cmaes",
         cmaes=dict(sigma0=sigma0, popsize=popsize),
@@ -560,7 +397,7 @@ def test_cmaes_fills_a_missing_initializer(eliobj):
     cma = el.optimizers.cmaes.CMAES
     new = Elicit(
         model=base_eliobj.model,
-        parameters=base_eliobj.parameters,
+        parameters=base_priors(),
         targets=base_eliobj.targets,
         optimizer=cma,
         seeds=(0,),
@@ -622,12 +459,12 @@ def test_seeds_must_be_a_tuple_of_integers(eliobj, seeds):
 
 
 def test_fit_accepts_a_learning_rate_schedule():
-    schedule = tf.keras.optimizers.schedules.ExponentialDecay(0.1, 10, 0.5)
+    schedule = optax.exponential_decay(0.1, 10, 0.5)
     eliobj = el.Elicit(
         base_eliobj.model,
         base_eliobj.targets,
-        base_eliobj.parameters,
-        optimizer=tf.keras.optimizers.Adam(learning_rate=schedule),
+        base_priors(),
+        optimizer=optax.adam(schedule),
         initializer=base_eliobj.initializer,
         epochs=2,
         verbose=False,

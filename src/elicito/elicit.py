@@ -8,6 +8,8 @@ from collections import defaultdict
 from collections.abc import Callable
 from typing import Any
 
+import equinox as eqx
+import jax
 import jax.numpy as jnp
 import joblib
 import numpy as np
@@ -425,9 +427,12 @@ class Elicit:
                 sigma0 = f"{len(sigma0)} values"
             opt_str = f"{optimizers.cmaes.CMAES}(sigma0={sigma0})"
         else:
-            opt_name = self.optimizer["optimizer"].__name__
-            opt_lr = self.optimizer["learning_rate"]
-            opt_str = f"{opt_name}(lr={opt_lr})"
+            given = self.settings["optimizer"]
+            if isinstance(given, str):
+                # "adam", or "auto" with a network
+                opt_str = f"{_settings.ADAM}(lr={_settings.ADAM_LEARNING_RATE})"
+            else:
+                opt_str = "optax optimizer"
 
         get_num_hyperpar: int | str
         if hasattr(self, "results") and self.trainer["method"] == "deep_prior":
@@ -699,7 +704,6 @@ class Elicit:
     ) -> Any:
         """Rebuild the prior model of one replication with its learned weights"""
         weights = self.results["learned_weights"].to_dataset()
-        method = parameters.methods.get_method(self.trainer["method"])
 
         # the build step reads an initial value for every hyperparameter.
         # The learned values overwrite them below, so any number does.
@@ -712,17 +716,30 @@ class Elicit:
             expert=self._answers(),
             seed=seed,
         )
-        variables = method.trainable_variables(prior_model)
-        if len(variables) != len(weights.data_vars):
+        params, static = eqx.partition(prior_model.init_priors, eqx.is_inexact_array)
+        leaves, treedef = jax.tree_util.tree_flatten(params)
+        if len(leaves) != len(weights.data_vars):
             msg = (
-                f"The model has {len(variables)} trainable variables but"
+                f"The model has {len(leaves)} trainable variables but"
                 f" {len(weights.data_vars)} are stored in the results."
                 " The results belong to a different model specification."
             )
             raise ValueError(msg)
-        for j, variable in enumerate(variables):
-            variable.assign(weights[f"weight_{j}"].sel(replication=replication).values)
-        return prior_model
+
+        def stored(key: str) -> Any:
+            return jnp.asarray(weights[key].sel(replication=replication).values)
+
+        if self.trainer["method"] == "parametric_prior":
+            # keyed by hyperparameter name
+            learned = {name: stored(name) for name in params}
+        else:
+            # the float arrays of the flow, in their order
+            learned = jax.tree_util.tree_unflatten(
+                treedef, [stored(f"weight_{j}") for j in range(len(leaves))]
+            )
+        return eqx.tree_at(
+            lambda p: p.init_priors, prior_model, eqx.combine(learned, static)
+        )
 
     def hyperparameters(self, replication: int = 0) -> dict[str, float]:
         """
@@ -766,11 +783,10 @@ class Elicit:
         seed = int(self.results.history_stats.seed_replication.values[replication])
         prior_model = self._learned_prior_model(replication, dict(self.trainer), seed)
         constraints = _constraints(self.parameters)
-        values = {}
-        for var in prior_model.trainable_variables:
-            name = var.name[:-2].split(".")[1]
-            values[name] = float(constraints[name](var.numpy()))
-        return values
+        return {
+            name: float(constraints[name](value))
+            for name, value in prior_model.init_priors.items()
+        }
 
     def save(
         self,
@@ -876,7 +892,8 @@ class Elicit:
         return dict(
             model=self.model,
             targets=self.targets,
-            parameters=self.parameters,
+            # Elicit takes the dict of priors, keyed by parameter name
+            parameters={param["name"]: param for param in self.parameters},
             **self.settings,
         )
 
@@ -1077,9 +1094,10 @@ class Elicit:
 
 def _restore(stored: dict[str, Any]) -> Elicit:
     """Build an eliobj again from what [`record`][elicito._storage.record] stored"""
+    # the stored parameters are the named list; Elicit takes the dict
     eliobj = Elicit(
         model=stored["model"],
-        parameters=stored["parameters"],
+        parameters={param["name"]: param for param in stored["parameters"]},
         targets=stored["targets"],
         **stored["settings"],
     )

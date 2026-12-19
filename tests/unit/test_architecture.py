@@ -162,7 +162,9 @@ def test_pytensor_translator_does_not_import_elicito():
 # modules that run on JAX; each step of the migration adds its modules
 JAX_MODULES = [
     "elicito._checks",
+    "elicito._outputs",
     "elicito._settings",
+    "elicito._storage",
     "elicito.elicit",
     "elicito.initializers._base",
     "elicito.initializers._search",
@@ -182,6 +184,7 @@ JAX_MODULES = [
     "elicito.parameters.methods",
     "elicito.parameters.parametric",
     "elicito.parameters.priors",
+    "elicito.plots",
     "elicito.specs",
     "elicito.targets",
     "elicito.utils",

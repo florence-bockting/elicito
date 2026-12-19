@@ -20,7 +20,7 @@ def fitted_eliobj():
 
     eliobj_copy = el.Elicit(
         model=base_eliobj.model,
-        parameters=base_eliobj.parameters,
+        parameters={p["name"]: p for p in base_eliobj.parameters},
         targets=base_eliobj.targets,
         optimizer=base_eliobj.settings["optimizer"],
         seeds=(0,),
@@ -45,7 +45,7 @@ def unfitted_eliobj():
 
     eliobj_copy = el.Elicit(
         model=base_eliobj.model,
-        parameters=base_eliobj.parameters,
+        parameters={p["name"]: p for p in base_eliobj.parameters},
         targets=base_eliobj.targets,
         optimizer=base_eliobj.settings["optimizer"],
         seeds=(0,),
@@ -267,7 +267,7 @@ def test_plots_without_an_initialization_group():
 
     eliobj = el.Elicit(
         model=base.model,
-        parameters=base.parameters,
+        parameters={p["name"]: p for p in base.parameters},
         targets=base.targets,
         optimizer="cmaes",
         cmaes=dict(sigma0=0.5, popsize=4),
@@ -307,7 +307,7 @@ def test_plots_accept_a_cmaes_fit():
 
     eliobj = el.Elicit(
         model=base.model,
-        parameters=base.parameters,
+        parameters={p["name"]: p for p in base.parameters},
         targets=base.targets,
         optimizer="cmaes",
         cmaes=dict(sigma0=0.5, popsize=4),

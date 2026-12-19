@@ -5,6 +5,7 @@ import inspect
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal
 
+import jax.numpy as jnp
 import numpy as np
 import tensorflow as tf
 import tensorflow_probability as tfp  # type: ignore
@@ -18,7 +19,7 @@ if TYPE_CHECKING:
     from elicito.elicit import Elicit
 
 
-def _training_statistics(eliobj: "Elicit", replication: int) -> dict[str, tf.Tensor]:
+def _training_statistics(eliobj: "Elicit", replication: int) -> dict[str, Any]:
     """Elicited statistics of the learned prior, with the draws of the fit"""
     seed = int(eliobj.results.history_stats.seed_replication.values[replication])
     trainer = {**eliobj.trainer, "seed": seed}
@@ -46,7 +47,7 @@ def _best_replication(eliobj: "Elicit") -> int:
     """
     stats = _expert_statistics(eliobj)
     expert = {
-        tar["name"]: tf.constant(stats[tar["name"]].values) for tar in eliobj.targets
+        tar["name"]: jnp.asarray(stats[tar["name"]].values) for tar in eliobj.targets
     }
     num_replications = len(eliobj.results.history_stats.seed_replication.values)
     total = np.full(num_replications, np.inf)
@@ -56,7 +57,7 @@ def _best_replication(eliobj: "Elicit") -> int:
             elicit_expert=expert,
             targets=eliobj.targets,
         )
-        value = float(tf.squeeze(loss))
+        value = float(jnp.squeeze(loss))
         if np.isfinite(value):
             total[i] = value
     return int(np.argmin(total))

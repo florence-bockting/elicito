@@ -8,6 +8,14 @@ from typing import Any, Optional
 
 import cloudpickle  # type: ignore
 
+STORAGE_FORMAT = 2
+"""Format of a saved file. Format 1 holds TensorFlow objects (elicito 0.9)."""
+
+OLD_FORMAT = (
+    "The file was saved by elicito 0.9 or older, which used TensorFlow. This"
+    " version cannot read it. Build the Elicit object again and fit it."
+)
+
 
 def save_as_pkl(obj: Any, save_dir: str) -> None:
     """
@@ -94,6 +102,7 @@ def save(
         raise FileExistsError(msg)
 
     storage = record(eliobj)
+    storage["format"] = STORAGE_FORMAT
     if hasattr(eliobj, "panel"):
         panel = eliobj.panel
         storage["panel"] = dict(
@@ -157,5 +166,11 @@ def read_storage(file: str) -> dict[str, Any]:
     """
     with open(file, "rb") as f:
         obj_pickled = pickle.load(f)  # noqa: S301
-    storage: dict[str, Any] = pickle.loads(obj_pickled)  # noqa: S301
+    try:
+        storage: dict[str, Any] = pickle.loads(obj_pickled)  # noqa: S301
+    except ModuleNotFoundError as exc:
+        # without TensorFlow, an old file fails while it is read
+        raise ValueError(OLD_FORMAT) from exc
+    if storage.get("format") != STORAGE_FORMAT:
+        raise ValueError(OLD_FORMAT)
     return storage

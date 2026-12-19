@@ -108,10 +108,16 @@ class ParametricPrior:
         trainable_vars: Any,
     ) -> None:
         """Add the method-specific entries to the results."""
-        res_ep["hyperparameter_gradient"] = gradients_ep
+        # one list per epoch, in the order of the hyperparameter history,
+        # which is the order of the trainable values
+        names = list(trainable_vars)
+        res_ep["hyperparameter_gradient"] = [
+            [np.asarray(gradients[name]) for name in names]
+            for gradients in gradients_ep
+        ]
+        # keyed by hyperparameter name, so a rebuild cannot mix up the order
         output_res["learned_weights"] = {
-            f"weight_{i}": np.array(v)
-            for i, v in enumerate(jax.tree_util.tree_leaves(trainable_vars))
+            name: np.array(value) for name, value in trainable_vars.items()
         }
 
     def check(
@@ -134,9 +140,9 @@ class ParametricPrior:
         for i in range(len(parameters)):
             if parameters[i]["hyperparams"] is None:
                 msg = (
-                    "When using method='parametric_prior', the argument "
-                    "'hyperparams' of el.parameter "
-                    "cannot be None."
+                    f"The prior of '{parameters[i]['name']}' needs a family, "
+                    "such as el.prior(dist.Normal, loc='mu0', scale='sigma0'). "
+                    "Without a network, every prior is parametric."
                 )
                 raise ValueError(msg)
 

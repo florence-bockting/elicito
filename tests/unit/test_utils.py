@@ -8,16 +8,15 @@ import shutil
 
 import cloudpickle
 import numpy as np
+import numpyro.distributions as dist
+import optax
 import pytest
-import tensorflow as tf
-import tensorflow_probability as tfp
 import xarray as xr
 
 import elicito as el
 from elicito._storage import save, save_as_pkl
 from elicito.fit import Fit
-
-tfd = tfp.distributions
+from elicito.specs import _name_priors
 
 
 @pytest.fixture
@@ -27,7 +26,7 @@ def fitted_eliobj():
 
     eliobj_copy = el.Elicit(
         model=base_eliobj.model,
-        parameters=base_eliobj.parameters,
+        parameters={p["name"]: p for p in base_eliobj.parameters},
         targets=base_eliobj.targets,
         optimizer=base_eliobj.settings["optimizer"],
         seeds=(0,),
@@ -94,26 +93,23 @@ def test_save_as_pkl():
 
 
 class TestModel:
-    def __call__(self, prior_samples):
-        b0 = tfd.Normal(0, 1).sample((3, 3, 1))
-        return dict(prior_samples=prior_samples, b0=b0)
+    def __call__(self, b0, *, key):
+        return dict(b0=b0)
+
+
+def dummy_parameters():
+    return _name_priors({"b0": el.prior(dist.Normal, loc="mu0", scale="sigma0")})
 
 
 class DummyEliobj_empty:
     def __init__(self):
         self.model = TestModel()
-        self.parameters = [
-            el.parameter(
-                name="b0",
-                family=tfd.Normal,
-                hyperparams=dict(loc=el.hyper(name="mu0"), scale=el.hyper("sigma0")),
-            )
-        ]
+        self.parameters = dummy_parameters()
         self.targets = [el.quantiles("b0", probs=(0.5,), loss=el.losses.L2)]
         self.expert = dict(data={"b0": 0.5})
         self.trainer = dict(method="parametric_prior", seed=42)
         self.settings = dict(
-            optimizer=tf.keras.optimizers.Adam(learning_rate=0.1),
+            optimizer=optax.adam(0.1),
             seeds=(42,),
             epochs=1,
             initializer=el.initializer(
@@ -129,18 +125,12 @@ class DummyEliobj_empty:
 class DummyEliobj_fitted:
     def __init__(self):
         self.model = TestModel()
-        self.parameters = [
-            el.parameter(
-                name="b0",
-                family=tfd.Normal,
-                hyperparams=dict(loc=el.hyper(name="mu0"), scale=el.hyper("sigma0")),
-            )
-        ]
+        self.parameters = dummy_parameters()
         self.targets = [el.quantiles("b0", probs=(0.5,), loss=el.losses.L2)]
         self.expert = dict(data={"b0": 0.5})
         self.trainer = dict(method="parametric_prior", seed=42)
         self.settings = dict(
-            optimizer=tf.keras.optimizers.Adam(learning_rate=0.1),
+            optimizer=optax.adam(0.1),
             seeds=(42,),
             epochs=1,
             initializer=el.initializer(
