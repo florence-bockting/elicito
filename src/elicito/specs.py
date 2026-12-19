@@ -12,6 +12,7 @@ from elicito import losses
 from elicito.types import (
     ExpertDict,
     Hyper,
+    NFDict,
     Parameter,
     Partial,
     QueriesDict,
@@ -413,6 +414,54 @@ def prior(
         constraint=transform,
         fixed=fixed,
     )
+
+
+def flow(
+    num_layers: int = 3, width: int = 128, depth: int = 2, act_norm: bool = True
+) -> NFDict:
+    """
+    Specify the normalizing flow of a deep prior
+
+    The flow stacks coupling layers. Each layer normalizes its input
+    (ActNorm), permutes the parameters, and scales and shifts each half of
+    them, given the other half. The number of parameters comes from the
+    ``parameters`` of `Elicit`.
+
+    Parameters
+    ----------
+    num_layers
+        Number of coupling layers.
+
+    width
+        Number of units in each hidden layer of the networks that compute
+        the scales and shifts.
+
+    depth
+        Number of hidden layers of these networks.
+
+    act_norm
+        Whether each layer starts with ActNorm.
+
+    Returns
+    -------
+    network :
+        Specification of the flow.
+
+    Raises
+    ------
+    ValueError
+        ``num_layers``, ``width`` or ``depth`` is smaller than 1.
+
+    Examples
+    --------
+    >>> el.flow()  # doctest: +SKIP
+    >>> el.flow(num_layers=4, width=64)  # doctest: +SKIP
+    """
+    for name, value in (("num_layers", num_layers), ("width", width), ("depth", depth)):
+        if value < 1:
+            msg = f"'{name}' must be 1 or more. Got {name}={value}."
+            raise ValueError(msg)
+    return NFDict(num_layers=num_layers, width=width, depth=depth, act_norm=act_norm)
 
 
 def _name_priors(priors: dict[str, Parameter]) -> list[Parameter]:

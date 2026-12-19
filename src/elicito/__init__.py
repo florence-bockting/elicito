@@ -20,11 +20,11 @@ from elicito import (
 )
 from elicito.elicit import Elicit, load
 from elicito.initializers import initializer
-from elicito.parameters import networks
 from elicito.specs import (
     correlation,
     custom,
     expert,
+    flow,
     hyper,
     identity,
     parameter,
@@ -43,6 +43,7 @@ __all__ = [
     "correlation",
     "custom",
     "expert",
+    "flow",
     "hyper",
     "identity",
     "initializer",
@@ -50,7 +51,6 @@ __all__ = [
     "load",
     "losses",
     "models",
-    "networks",
     "optimizers",
     "parameter",
     "parameters",

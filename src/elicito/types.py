@@ -194,13 +194,14 @@ class NFDict(TypedDict):
     """
     Typed dictionary for specification of normalizing flow
 
-    See [`network`][elicito.parameters.networks.NF]
+    See [`flow`][elicito.specs.flow]
 
     """
 
-    inference_network: Callable[[Any], Any]
-    network_specs: dict[str, Any]
-    base_distribution: Callable[[Any], Any]
+    num_layers: int
+    width: int
+    depth: int
+    act_norm: bool
 
 
 class PriorMethods(str, Enum):

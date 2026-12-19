@@ -216,3 +216,13 @@ def test_correlation_reads_its_output_if_the_model_gives_it():
         {"cor": own}, prior_samples, [target]
     )
     assert out["cor"] is own
+
+
+def test_flow_has_the_defaults_of_the_tutorials():
+    assert el.flow() == dict(num_layers=3, width=128, depth=2, act_norm=True)
+
+
+@pytest.mark.parametrize("option", ["num_layers", "width", "depth"])
+def test_flow_rejects_an_option_below_one(option):
+    with pytest.raises(ValueError, match=f"'{option}'"):
+        el.flow(**{option: 0})
