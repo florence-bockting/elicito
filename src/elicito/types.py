@@ -102,6 +102,7 @@ class Target(dict[str, Any]):
         loss: Callable[..., Any],
         weight: float,
         select: Any = None,
+        per_draw: bool = True,
     ):
         super().__init__(
             name=name,
@@ -110,6 +111,7 @@ class Target(dict[str, Any]):
             loss=loss,
             weight=weight,
             select=select,
+            per_draw=per_draw,
         )
         self.name: str = name
         self.query: QueriesDict = query
@@ -117,6 +119,7 @@ class Target(dict[str, Any]):
         self.loss: Callable[..., Any] = loss
         self.select: Any = select
         self.weight: float = weight
+        self.per_draw: bool = per_draw
 
     def __str__(self) -> str:
         """Return a readable summary of the object."""

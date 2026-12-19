@@ -2,15 +2,15 @@
 Tests of the flat settings of Elicit
 """
 
+import jax.numpy as jnp
+import numpyro.distributions as dist
+import optax
 import pytest
-import tensorflow as tf
-import tensorflow_probability as tfp
 
 import elicito as el
 from elicito import _settings
 from elicito.optimizers.cmaes import CMAES
-
-tfd = tfp.distributions
+from elicito.specs import _name_priors
 
 
 def _trainer(**kwargs):
@@ -45,19 +45,27 @@ def test_auto_picks_cmaes_without_a_network():
     assert _settings.optimizer("auto", None, network=None)["optimizer"] == CMAES
 
 
+def first_update(transformation):
+    """Update of the first step for a gradient of 1"""
+    params = jnp.array(0.0)
+    updates, _ = transformation.update(jnp.array(1.0), transformation.init(params))
+    return float(updates)
+
+
 def test_auto_picks_adam_with_a_network():
     opt = _settings.optimizer("auto", None, network={})
-    assert opt == dict(optimizer=tf.keras.optimizers.Adam, learning_rate=0.1)
+    # Adam with learning rate 0.1 makes a first step of -0.1
+    assert first_update(opt["optimizer"]) == pytest.approx(-0.1, rel=1e-5)
 
 
-def test_a_keras_optimizer_keeps_its_settings():
-    given = tf.keras.optimizers.Adam(learning_rate=0.01, clipnorm=1.0)
-    opt = _settings.optimizer(given, None, None)
-    built = opt.pop("optimizer").from_config(opt)
-    assert isinstance(built, tf.keras.optimizers.Adam)
-    assert built is not given
-    assert built.clipnorm == 1.0
-    assert float(built.learning_rate.numpy()) == pytest.approx(0.01)
+def test_adam_is_optax_adam_with_learning_rate_0_1():
+    opt = _settings.optimizer("adam", None, None)
+    assert first_update(opt["optimizer"]) == pytest.approx(-0.1, rel=1e-5)
+
+
+def test_an_optax_optimizer_is_kept():
+    given = optax.sgd(0.01)
+    assert _settings.optimizer(given, None, None)["optimizer"] is given
 
 
 def test_cmaes_settings_go_to_the_search():
@@ -71,13 +79,22 @@ def test_cmaes_settings_without_cmaes_warn():
 
 
 def test_unknown_optimizer_raises():
-    with pytest.raises(ValueError, match="optimizer must be"):
+    with pytest.raises(ValueError, match="(?s)optimizer must be.*optax"):
         _settings.optimizer("sgd", None, None)
 
 
 def test_a_callable_model_needs_parameters():
     with pytest.raises(ValueError, match="needs parameters"):
-        _settings.model(lambda prior_samples: prior_samples, None)
+        _settings.model(lambda beta0, *, key: beta0, None)
+
+
+def test_the_parameters_dict_becomes_named_parameters_in_order():
+    priors = {
+        "sigma": el.prior(dist.HalfNormal, scale="s"),
+        "beta0": el.prior(dist.Normal, loc="m", scale="t"),
+    }
+    _, parameters = _settings.model(lambda sigma, beta0, *, key: beta0, priors)
+    assert [p["name"] for p in parameters] == ["sigma", "beta0"]
 
 
 class _DimsModel:
@@ -132,13 +149,8 @@ def test_select_raises_for_a_wrong_dict(target, match):
         _settings.select(target, _DimsModel())
 
 
-PANEL_PARAMETERS = [
-    el.parameter(
-        name="beta0",
-        family=tfd.Normal,
-        hyperparams=dict(loc=el.hyper("mu0"), scale=el.hyper("sigma0", lower=0)),
-    ),
-]
+PANEL_PRIORS = {"beta0": el.prior(dist.Normal, loc="mu0", scale="sigma0")}
+PANEL_PARAMETERS = _name_priors(PANEL_PRIORS)
 
 
 def test_pool_accepts_none_complete_and_partial():
@@ -173,9 +185,9 @@ def test_pool_rejects_a_wrong_setting(pool, network, match):
 def test_elicit_stores_the_pool():
     pool = el.partial(over=["mu0"])
     eliobj = el.Elicit(
-        lambda prior_samples: dict(y=prior_samples[..., 0]),
+        lambda beta0, *, key: dict(y=beta0),
         [el.quantiles("y", probs=(0.25, 0.75))],
-        PANEL_PARAMETERS,
+        PANEL_PRIORS,
         pool=pool,
         dry_run=False,
     )

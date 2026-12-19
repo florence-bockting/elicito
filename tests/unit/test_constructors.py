@@ -29,6 +29,12 @@ def test_identity_defaults():
     assert isinstance(tar["loss"], el.losses.MMD2)
 
 
+def test_an_output_runs_per_draw_by_default():
+    assert el.quantiles("y")["per_draw"] is True
+    assert el.identity("y")["per_draw"] is True
+    assert el.quantiles("y", per_draw=False)["per_draw"] is False
+
+
 def test_correlation_defaults():
     tar = el.correlation("cor")
     assert tar["query"]["name"] == "pearson_correlation"

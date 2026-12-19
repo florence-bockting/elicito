@@ -8,10 +8,9 @@ from collections import defaultdict
 from collections.abc import Callable
 from typing import Any
 
+import jax.numpy as jnp
 import joblib
 import numpy as np
-import tensorflow as tf
-import tensorflow_probability as tfp  # type: ignore
 from joblib.externals.loky.backend.context import (  # type: ignore [import-untyped]
     get_context,
 )
@@ -42,15 +41,13 @@ from elicito.types import (
     Trainer,
 )
 
-tfd = tfp.distributions
-
 
 def _expert(experts: dict[str, Any]) -> ExpertDict:
     """Wrap the answers of an expert; pass an oracle through"""
     if _is_oracle(experts):
         return experts  # type: ignore [return-value]
     data: dict[str, Any] = {
-        name: tf.expand_dims(tf.cast(tf.convert_to_tensor(value), tf.float32), 0)
+        name: jnp.expand_dims(jnp.asarray(value, dtype=jnp.float32), 0)
         for name, value in experts.items()
     }
     return dict(data=data)
@@ -117,7 +114,7 @@ def _dry_run(  # noqa: PLR0913
     trainer: Trainer,
     initializer: Initializer,
     network: NFDict | None,
-) -> tuple[dict[Any, Any], tf.Tensor, dict[Any, Any], dict[Any, Any], Any]:
+) -> tuple[dict[Any, Any], Any, dict[Any, Any], dict[Any, Any], Any]:
     """
     Run generative model in forward mode for a single epoch
 
@@ -127,7 +124,7 @@ def _dry_run(  # noqa: PLR0913
         Generative model: a callable that takes the prior samples.
 
     parameters
-        User-input from [`parameter`][elicito.specs.parameter].
+        Named parameters from [`prior`][elicito.specs.prior].
 
     targets
         User-input from a target constructor such as
@@ -141,7 +138,7 @@ def _dry_run(  # noqa: PLR0913
 
     network
         User-input from one of the methods implemented in the
-        [`networks`][elicito.parameters.networks] module.
+        [`flow`][elicito.specs.flow].
 
     Returns
     -------
@@ -191,7 +188,7 @@ class Elicit:
         self,
         model: Any,
         targets: list[Target],
-        parameters: list[Parameter] | None = None,
+        parameters: dict[str, Parameter] | None = None,
         *,
         network: NFDict | None = None,
         initializer: Initializer | None = None,
@@ -212,7 +209,9 @@ class Elicit:
         Parameters
         ----------
         model
-            a PyMC model, or a callable that takes the prior samples. Bind
+            a PyMC model, or a callable for one draw. It takes the parameters
+            as keyword arguments, named after the keys of ``parameters``, and
+            the keyword argument ``key``, a JAX PRNG key for the draw. Bind
             other model arguments with `functools.partial`.
 
         targets
@@ -220,12 +219,12 @@ class Elicit:
             such as [`quantiles`][elicito.specs.quantiles].
 
         parameters
-            list of model parameters from [`parameter`][elicito.specs.parameter].
-            Optional for a PyMC model: elicito reads its priors. A given list
-            replaces them.
+            dict of priors from [`prior`][elicito.specs.prior], keyed by
+            parameter name. Optional for a PyMC model: elicito reads its
+            priors. A given dict replaces them.
 
         network
-            normalizing flow from [`networks`][elicito.parameters.networks].
+            normalizing flow from [`flow`][elicito.specs.flow].
             A network means a deep prior: one joint prior of all parameters.
             Without a network, elicito learns one parametric prior for each
             parameter.
@@ -241,10 +240,9 @@ class Elicit:
             ([`cma_training`][elicito.optimizers.cmaes.cma_training]). It needs
             no gradient, and it can leave a local basin. It is available for
             parametric priors only. ``"adam"`` uses Adam with a learning rate
-            of 0.1. For other settings, give a
-            [`tf.keras` optimizer](https://www.tensorflow.org/api_docs/python/tf/keras/optimizers),
-            for example ``tf.keras.optimizers.Adam(learning_rate=0.01)``. Each
-            run starts with a new optimizer with these settings.
+            of 0.1. For other settings, give an
+            [optax](https://optax.readthedocs.io) optimizer, for example
+            ``optax.adam(0.01)``. Each run starts with a new optimizer state.
 
         cmaes
             settings of the CMA-ES search. ``sigma0`` is the first step size
@@ -297,8 +295,8 @@ class Elicit:
         ValueError
             a callable model and no ``parameters``.
 
-            ``optimizer`` is not ``"auto"``, ``"cmaes"``, ``"adam"`` or a
-            tf.keras optimizer.
+            ``optimizer`` is not ``"auto"``, ``"cmaes"``, ``"adam"`` or an
+            optax optimizer.
 
             ``optimizer="cmaes"`` is given with a ``network``.
 
@@ -376,9 +374,6 @@ class Elicit:
         self.dry_run = dry_run
         # overwrite global seed
         utils.SEED = self.trainer["seed"]
-
-        # set seed
-        tf.random.set_seed(utils.SEED)
 
         if self.dry_run:
             (
@@ -481,7 +476,10 @@ class Elicit:
             else:
                 summary += "Initializer: None\n"
         elif self.network is not None:
-            summary += f"Network: {self.network['inference_network'].__name__}\n"
+            net = self.network
+            summary += (
+                f"Network: flow, {net['num_layers']} layers of width {net['width']}\n"
+            )
         else:
             summary += "Network: None\n"
 
@@ -555,9 +553,6 @@ class Elicit:
                 UserWarning,
                 stacklevel=2,
             )
-
-        # set seed
-        tf.random.set_seed(self.trainer["seed"])
 
         # check the answers before the old results are deleted
         expert = _expert(experts)
@@ -682,7 +677,6 @@ class Elicit:
 
             prior_model = self._learned_prior_model(i, trainer, run_seed)
 
-            tf.random.set_seed(run_seed)
             (elicits, prior_sim, model_sim, target_quants) = models.simulate_and_elicit(
                 prior_model=prior_model,
                 model=self.model,
@@ -711,7 +705,7 @@ class Elicit:
         # The learned values overwrite them below, so any number does.
         prior_model = parameters.priors.Priors(
             ground_truth=False,
-            init_matrix_slice=defaultdict(lambda: tf.constant(0.0)),
+            init_matrix_slice=defaultdict(lambda: jnp.array(0.0)),
             trainer=trainer,  # type: ignore [arg-type]
             parameters=self.parameters,
             network=self.network,
@@ -1038,7 +1032,7 @@ class Elicit:
         # run dag with optimal set of initial values
         # save results in corresp. attributes
 
-        # the optimizer is either a tf.keras class, or the name of a
+        # the optimizer is either an optax optimizer, or the name of a
         # derivative-free search
         extra: dict[str, Any] = {}
         fit_method: Callable[..., tuple[dict[Any, Any], dict[Any, Any]]]

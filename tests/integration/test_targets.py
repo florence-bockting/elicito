@@ -108,6 +108,25 @@ def test_callable_output_gets_the_model_outputs_by_name():
     np.testing.assert_array_equal(res["res"], SIMULATIONS["ypred"] - 1.0)
 
 
+def test_callable_output_runs_per_draw():
+    def spread(ypred):
+        # written for one draw: ypred has the shape (3,)
+        return jnp.max(ypred) - jnp.min(ypred)
+
+    target = el.quantiles("spread", output=spread)
+    res = computation_target_quantities(SIMULATIONS, None, [target])
+    np.testing.assert_allclose(res["spread"], jnp.full((2, 4), 2.0))
+
+
+def test_callable_output_with_per_draw_false_gets_all_draws():
+    def number_of_axes(ypred):
+        return jnp.asarray(ypred.ndim, dtype=jnp.float32)
+
+    target = el.quantiles("axes", output=number_of_axes, per_draw=False)
+    res = computation_target_quantities(SIMULATIONS, None, [target])
+    assert float(res["axes"]) == 3.0
+
+
 def test_select_keeps_one_part_of_the_output():
     target = el.quantiles("y1", output="ypred")
     # Elicit turns select=1 into this index

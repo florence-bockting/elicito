@@ -69,7 +69,9 @@ def median_unbiased_quantiles(samples: jax.Array, probs: jax.Array) -> jax.Array
 
 
 # TODO: Update Custom Target Function
-def use_custom_functions(simulations: dict[str, Any], custom_func: Any) -> Any:
+def use_custom_functions(
+    simulations: dict[str, Any], custom_func: Any, per_draw: bool = False
+) -> Any:
     """
     Prepare user-defined functions
 
@@ -81,6 +83,10 @@ def use_custom_functions(simulations: dict[str, Any], custom_func: Any) -> Any:
     custom_func
         User-defined function
 
+    per_draw
+        Whether the function is written for one draw. Then it runs over the
+        first two axes, the batches and the draws, with `jax.vmap`.
+
     Returns
     -------
     custom_function :
@@ -89,6 +95,8 @@ def use_custom_functions(simulations: dict[str, Any], custom_func: Any) -> Any:
     # the signature, not __code__, so that a wrapper can rename the arguments
     vars_from_func = inspect.signature(custom_func).parameters
     res = {f"{var}": simulations[var] for var in vars_from_func if var in simulations}
+    if per_draw:
+        return jax.vmap(jax.vmap(lambda args: custom_func(**args)))(res)
     return custom_func(**res)
 
 
@@ -213,7 +221,9 @@ def computation_target_quantities(
             )
         # use custom target method
         elif callable(tar["output"]):
-            target_quantity = use_custom_functions(model_simulations, tar["output"])
+            target_quantity = use_custom_functions(
+                model_simulations, tar["output"], per_draw=tar.get("per_draw", True)
+            )
         # target quantity equal to output of GenerativeModel
         else:
             target_quantity = model_simulations[tar["output"]]

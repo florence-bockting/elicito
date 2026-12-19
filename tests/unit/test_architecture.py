@@ -161,7 +161,11 @@ def test_pytensor_translator_does_not_import_elicito():
 
 # modules that run on JAX; each step of the migration adds its modules
 JAX_MODULES = [
+    "elicito._checks",
+    "elicito._settings",
+    "elicito.elicit",
     "elicito.losses",
+    "elicito.models",
     "elicito.parameters.deep",
     "elicito.parameters.flow",
     "elicito.parameters.methods",
@@ -169,6 +173,7 @@ JAX_MODULES = [
     "elicito.parameters.priors",
     "elicito.specs",
     "elicito.targets",
+    "elicito.utils",
 ]
 TENSORFLOW = {"tensorflow", "tensorflow_probability", "tf_keras"}
 

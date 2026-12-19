@@ -6,6 +6,8 @@ import inspect
 from collections.abc import Callable
 from typing import Any
 
+import jax
+
 from elicito.optimizers import cmaes
 from elicito.parameters import methods
 from elicito.types import Target
@@ -23,7 +25,7 @@ def check_elicit(  # type: ignore  # noqa: PLR0913
     """
     Check whether input values to Elicit() are valid
     """
-    check_model(model)
+    check_model(model, [param["name"] for param in parameters])
     check_target_names(targets)
 
     # CMA-ES keeps a full covariance matrix of the search space. The weights
@@ -32,16 +34,16 @@ def check_elicit(  # type: ignore  # noqa: PLR0913
         msg = (
             f"optimizer='{cmaes.CMAES}' cannot learn a deep prior. A network "
             "has too many trainable variables for a derivative-free search. "
-            "Use optimizer='auto' or a tf.keras optimizer instead."
+            "Use optimizer='auto' or an optax optimizer instead."
         )
         raise ValueError(msg)
 
     methods.get_method(trainer["method"]).check(parameters, network, initializer)
 
 
-def check_model(model: Callable[..., Any]) -> None:
+def check_model(model: Callable[..., Any], parameter_names: list[str]) -> None:
     """
-    Check that the generative model is callable with the prior samples
+    Check that the generative model takes one draw of the parameters and a key
     """
     if isinstance(model, type) or not callable(model):
         msg = (
@@ -50,20 +52,33 @@ def check_model(model: Callable[..., Any]) -> None:
         )
         raise TypeError(msg)
     params = inspect.signature(model).parameters
-    if "prior_samples" not in params:
-        msg = "The model must take the argument 'prior_samples'."
+    if "seed" in params:
+        msg = (
+            "The model takes the argument 'seed'. Name it 'key': elicito "
+            "passes a JAX PRNG key for each draw."
+        )
         raise ValueError(msg)
-    # elicito passes a stateless seed to a model that names `seed`
-    missing = [
+    if "key" not in params:
+        msg = "The model must take the argument 'key', a JAX PRNG key for each draw."
+        raise ValueError(msg)
+    unknown = [
         name
         for name, p in params.items()
-        if name not in {"prior_samples", "seed"} and p.default is p.empty
+        if name != "key"
+        and name not in parameter_names
+        and p.default is p.empty
+        and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
     ]
-    if missing:
+    if unknown:
         msg = (
-            f"The model arguments {missing} have no value. "
-            "Bind them with functools.partial."
+            f"The model arguments {unknown} match no parameter. Name them "
+            "after the parameters, or bind data with functools.partial."
         )
+        raise ValueError(msg)
+    takes_any = any(p.kind is p.VAR_KEYWORD for p in params.values())
+    missing = [name for name in parameter_names if name not in params]
+    if missing and not takes_any:
+        msg = f"The parameters {missing} match no model argument."
         raise ValueError(msg)
 
 
@@ -85,16 +100,9 @@ def check_expert(expert: Any, targets: list[Target], parameters: Any) -> None:
             pass
         else:
             for k in expert["ground_truth"]:
-                # sample once; .sample() is not free and the shape is all we need
-                ground_truth_sample = expert["ground_truth"][k].sample(1)
-                # type list can result in cases where a tfd.Sequential/
-                # Jointdistribution is used
-                if type(ground_truth_sample) is list:
-                    num_params += sum(
-                        [param.shape[-1] for param in ground_truth_sample]
-                    )
-                else:
-                    num_params += ground_truth_sample.shape[-1]
+                # sample once; the shape is all we need
+                distribution = expert["ground_truth"][k]
+                num_params += distribution.sample(jax.random.key(0), (1,)).shape[-1]
 
         if len(expected_params) != num_params:
             msg = (

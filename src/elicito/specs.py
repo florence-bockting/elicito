@@ -3,7 +3,7 @@ Constructors for the building blocks of an elicitation method
 """
 
 import inspect
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
 import jax.numpy as jnp
 from numpyro.distributions import constraints, transforms
@@ -276,80 +276,6 @@ def hyper(  # noqa: PLR0913
     return hyper_dict
 
 
-def parameter(
-    name: str,
-    family: Optional[Any] = None,
-    hyperparams: Optional[dict[str, Hyper]] = None,
-    lower: float = float("-inf"),
-    upper: float = float("inf"),
-) -> Parameter:
-    """
-    Specify model parameters.
-
-    Parameters
-    ----------
-    name
-        Custom name of parameter.
-
-    family
-        Prior distribution family for model parameter.
-        Only required for ``parametric_prior`` method.
-        Must be a member of [`tfp.distributions`](https://www.tensorflow.org/probability/api_docs/python/tfp/distributions).
-
-    hyperparams
-        Hyperparameters of distribution as specified in **family**.
-        Only required for ``parametric_prior`` method.
-        Structure of dictionary: *keys* must match arguments of
-        [`tfp.distributions`](https://www.tensorflow.org/probability/api_docs/python/tfp/distributions)
-        object and *values* have to be specified using the [`hyper`][elicito.specs.hyper]
-        method.
-
-    lower
-        Only used if ``method = "deep_prior"``.
-        Lower bound of parameter.
-
-    upper
-        Only used if ``method = "deep_prior"``.
-        Upper bound of parameter.
-
-    Returns
-    -------
-    param_dict : dict
-        Dictionary including all model (hyper)parameter settings.
-
-    Raises
-    ------
-    ValueError
-        ``hyperparams`` value is a dict with keys corresponding to arguments of
-        tfp.distributions object in 'family'. Raises error if key does not
-        correspond to any argument of distribution.
-
-    Examples
-    --------
-    >>> el.parameter(name="beta0",  # doctest: +SKIP
-    >>>              family=tfd.Normal,  # doctest: +SKIP
-    >>>              hyperparams=dict(loc=el.hyper("mu0"),  # doctest: +SKIP
-    >>>                               scale=el.hyper("sigma0", lower=0)  # doctest: +SKIP
-    >>>                               )  # doctest: +SKIP
-    >>>              )  # doctest: +SKIP
-
-    """  # noqa: E501
-    # check whether keys of hyperparams dict correspond to arguments of family
-    if hyperparams is not None:
-        for key in hyperparams:
-            _check_argument(family, key)
-
-    transform, constraint_name = _transform(lower, upper)
-
-    return Parameter(
-        name=name,
-        family=family,
-        hyperparams=hyperparams,
-        constraint_name=constraint_name,
-        constraint=transform,
-    )
-
-
 def prior(
     family: Any = None,
     *,
@@ -572,6 +498,7 @@ def quantiles(  # noqa: PLR0913
     probs: tuple[float, ...] = (0.05, 0.5, 0.95),
     weight: float = 1.0,
     loss: Callable[..., Any] | None = None,
+    per_draw: bool = True,
 ) -> Target:
     """
     Ask the expert for quantiles of a model output.
@@ -583,7 +510,8 @@ def quantiles(  # noqa: PLR0913
 
     output
         Model output to summarize. A string names a model output. A callable
-        receives the model outputs by argument name. The default is ``name``.
+        receives the model outputs of one draw by argument name. The default
+        is ``name``.
 
     select
         Part of the output to keep. An integer indexes the last axis. A
@@ -599,6 +527,11 @@ def quantiles(  # noqa: PLR0913
     loss
         Loss between the expert answer and the model statistic. The default
         is ``MMD2(kernel="energy")``.
+
+    per_draw
+        Whether a callable ``output`` runs for one draw at a time, as the
+        model does. With ``False`` it receives all draws at once, with the
+        shape ``(B, num_samples, ...)``.
 
     Returns
     -------
@@ -616,15 +549,17 @@ def quantiles(  # noqa: PLR0913
         loss=losses.MMD2(kernel="energy") if loss is None else loss,
         weight=weight,
         select=select,
+        per_draw=per_draw,
     )
 
 
-def identity(
+def identity(  # noqa: PLR0913
     name: str,
     output: str | Callable[..., Any] | None = None,
     select: int | dict[str, Any] | None = None,
     weight: float = 1.0,
     loss: Callable[..., Any] | None = None,
+    per_draw: bool = True,
 ) -> Target:
     """
     Ask the expert for draws of a model output.
@@ -636,7 +571,8 @@ def identity(
 
     output
         Model output to compare. A string names a model output. A callable
-        receives the model outputs by argument name. The default is ``name``.
+        receives the model outputs of one draw by argument name. The default
+        is ``name``.
 
     select
         Part of the output to keep. An integer indexes the last axis. A
@@ -650,6 +586,11 @@ def identity(
         Loss between the expert answer and the model output. The default
         is ``MMD2(kernel="energy")``.
 
+    per_draw
+        Whether a callable ``output`` runs for one draw at a time, as the
+        model does. With ``False`` it receives all draws at once, with the
+        shape ``(B, num_samples, ...)``.
+
     Returns
     -------
     target :
@@ -662,6 +603,7 @@ def identity(
         loss=losses.MMD2(kernel="energy") if loss is None else loss,
         weight=weight,
         select=select,
+        per_draw=per_draw,
     )
 
 

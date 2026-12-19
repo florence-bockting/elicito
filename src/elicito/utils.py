@@ -3,12 +3,11 @@ Helper functions for the setup of the Elicit object
 """
 
 import logging
+import math
 from typing import Any, Callable, Optional
 
 import jax
 import jax.numpy as jnp
-import tensorflow as tf
-import tensorflow_probability as tfp  # type: ignore
 
 # the names with noqa are re-exported, so that el.utils.<name> stays valid
 from elicito.models import (
@@ -26,7 +25,6 @@ from elicito.types import (
     Trainer,
 )
 
-tfd = tfp.distributions
 logger = logging.getLogger(__name__)
 
 # Seed of the current run. Elicit sets it before a run, and
@@ -94,8 +92,6 @@ def get_expert_data(  # noqa: PLR0913
         oracle = False
 
     if oracle:
-        # set seed
-        tf.random.set_seed(seed)
         # sample from true priors
         prior_model = Priors(
             ground_truth=True,
@@ -246,14 +242,14 @@ def gumbel_softmax_trick(
     return jnp.sum(weights * counts, axis=-1)
 
 
-def compute_num_weights(num_NN_weights: list[tf.TensorShape]) -> int:
+def compute_num_weights(num_NN_weights: list[Any]) -> int:
     """
-    Compute number of weights of a tf.keras model.
+    Compute the number of weights of a network.
 
     Parameters
     ----------
     num_NN_weights :
-        list of tf.TensorShape objects of each layer in the model.
+        Shapes of the weight arrays of the network.
 
     Returns
     -------
@@ -261,6 +257,5 @@ def compute_num_weights(num_NN_weights: list[tf.TensorShape]) -> int:
         number of weights of the model (incl. biases)
     """
     return sum(
-        int(tf.reduce_prod([d if d is not None else 1 for d in shape]))
-        for shape in num_NN_weights
+        math.prod(d if d is not None else 1 for d in shape) for shape in num_NN_weights
     )

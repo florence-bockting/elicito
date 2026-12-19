@@ -11,7 +11,7 @@ import numpyro.distributions as dist
 import pytest
 
 import elicito as el
-from elicito.specs import Dtype, VariableType, _name_priors, hyper, parameter, prior
+from elicito.specs import Dtype, VariableType, _name_priors, hyper, prior
 
 INF = float("inf")
 
@@ -60,25 +60,6 @@ def test_hyper_transform_maps_into_the_bounds_and_back(lower, upper):
 
     assert jnp.all((value > lower) & (value < upper))
     np.testing.assert_allclose(x["unconstrain"](value), raw, atol=1e-4)
-
-
-@pytest.mark.parametrize(
-    ("lower", "upper"), [(0.0, INF), (-INF, 5.0), (1.0, 5.0), (-INF, INF)]
-)
-def test_parameter_constraint_maps_into_the_bounds(lower, upper):
-    value = parameter("b0", lower=lower, upper=upper)["constraint"](
-        jnp.array([-10.0, 0.0, 10.0])
-    )
-    assert jnp.all((value > lower) & (value < upper))
-
-
-def test_parameter_rejects_an_argument_that_the_family_lacks():
-    with pytest.raises(ValueError, match="Normal has no argument 'mu'"):
-        parameter(
-            "b0",
-            family=dist.Normal,
-            hyperparams=dict(mu=el.hyper("mu"), scale=el.hyper("scale")),
-        )
 
 
 @pytest.mark.parametrize(
