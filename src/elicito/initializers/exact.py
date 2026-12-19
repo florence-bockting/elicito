@@ -5,7 +5,7 @@ Initialization with exact start values
 from collections.abc import Callable
 from typing import Any, Optional
 
-import tensorflow as tf
+import jax.numpy as jnp
 
 from elicito.initializers._base import InitResult
 from elicito.parameters.priors import Priors
@@ -17,6 +17,19 @@ from elicito.types import (
     Target,
     Trainer,
 )
+
+
+def _unconstrained(values: Any, parameters: list[Parameter]) -> Any:
+    """Map exact values on the constrained scale to the unconstrained one"""
+    unconstrain = {
+        hyp["name"]: hyp["unconstrain"]
+        for param in parameters
+        for hyp in (param["hyperparams"] or {}).values()
+    }
+    return {
+        name: unconstrain[name](jnp.asarray(value, dtype=jnp.float32))
+        for name, value in values.items()
+    }
 
 
 class ExactValues:
@@ -37,7 +50,7 @@ class ExactValues:
 
     def propose(  # noqa: PLR0913
         self,
-        expert_elicited_statistics: dict[str, tf.Tensor],
+        expert_elicited_statistics: dict[str, Any],
         initializer: Initializer,
         parameters: list[Parameter],
         trainer: Trainer,
@@ -52,7 +65,7 @@ class ExactValues:
         """Build the prior model from the given values."""
         prior_model = Priors(
             ground_truth=False,
-            init_matrix_slice=initializer["hyperparams"],
+            init_matrix_slice=_unconstrained(initializer["hyperparams"], parameters),
             trainer=trainer,
             parameters=parameters,
             network=None,
@@ -68,4 +81,4 @@ class ExactValues:
         trainer: Trainer,
     ) -> Any:
         """Return a slice of the right shape for ``Elicit.__init__``."""
-        return initializer["hyperparams"]
+        return _unconstrained(initializer["hyperparams"], parameters)

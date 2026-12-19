@@ -64,16 +64,11 @@ def initializer(
         warmup_epochs=10`` costs 320 epochs against a 500-epoch run.
 
     hyperparams
-        Dictionary with specific initial values per hyperparameter.
-        **Note:** Initial values are considered to be on the *unconstrained
-        scale*. Use the ``forward`` method of
-        [`LowerBound`][elicito.parameters.bijections.LowerBound],
-        [`UpperBound`][elicito.parameters.bijections.UpperBound] and
-        [`DoubleBound`][elicito.parameters.bijections.DoubleBound]
-        for transforming a constrained hyperparameter into an
-        unconstrained one. In hyperparams dictionary, *keys* refer to
-        hyperparameter names, as specified in [`hyper`][elicito.specs.hyper]
-        and *values* to the respective initial values.
+        Dictionary with specific initial values per hyperparameter. The
+        *keys* are the hyperparameter names, as in [`hyper`][elicito.specs.hyper]
+        and [`prior`][elicito.specs.prior]; the *values* are the initial
+        values on the scale of the hyperparameter, for example ``0.3`` for a
+        positive scale. elicito maps them to the unconstrained scale.
 
     Returns
     -------
@@ -101,10 +96,10 @@ def initializer(
     >>> el.initializer(  # doctest: +SKIP
     >>>     hyperparams = dict(  # doctest: +SKIP
     >>>         mu0=0.,  # doctest: +SKIP
-    >>>         sigma0=el.parameters.LowerBound(lower=0).forward(0.3),  # doctest: +SKIP
+    >>>         sigma0=0.3,  # doctest: +SKIP
     >>>         mu1=1.,  # doctest: +SKIP
-    >>>         sigma1=el.parameters.LowerBound(lower=0).forward(0.5),  # doctest: +SKIP
-    >>>         sigma2=el.parameters.LowerBound(lower=0).forward(0.4)  # doctest: +SKIP
+    >>>         sigma1=0.5,  # doctest: +SKIP
+    >>>         sigma2=0.4  # doctest: +SKIP
     >>>         )  # doctest: +SKIP
     >>>     )  # doctest: +SKIP
     """

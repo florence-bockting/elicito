@@ -7,7 +7,6 @@ from collections.abc import Callable
 from typing import Any
 
 import numpy as np
-import tensorflow as tf
 
 from elicito.exceptions import MissingOptionalDependencyError
 from elicito.initializers._search import _SearchStart
@@ -37,7 +36,7 @@ class WarmStart(_SearchStart):
 
     def search(  # noqa: PLR0913
         self,
-        expert_elicited_statistics: dict[str, tf.Tensor],
+        expert_elicited_statistics: dict[str, Any],
         parameters: list[Parameter],
         trainer: Trainer,
         model: Callable[..., Any],
@@ -62,7 +61,7 @@ class WarmStart(_SearchStart):
 
 
 def warm_start(  # noqa: PLR0913
-    expert_elicited_statistics: dict[str, tf.Tensor],
+    expert_elicited_statistics: dict[str, Any],
     parameters: list[Parameter],
     trainer: Trainer,
     model: Callable[..., Any],

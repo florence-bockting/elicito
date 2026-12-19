@@ -6,8 +6,6 @@ import logging
 from collections.abc import Callable
 from typing import Any, Optional
 
-import tensorflow as tf
-
 from elicito.initializers._base import InitResult, _check_box
 from elicito.initializers.exact import ExactValues
 from elicito.initializers.sampling import BoxSample
@@ -40,7 +38,7 @@ class _SearchStart:
 
     def search(  # noqa: PLR0913
         self,
-        expert_elicited_statistics: dict[str, tf.Tensor],
+        expert_elicited_statistics: dict[str, Any],
         parameters: list[Parameter],
         trainer: Trainer,
         model: Callable[..., Any],
@@ -55,7 +53,7 @@ class _SearchStart:
 
     def propose(  # noqa: PLR0913
         self,
-        expert_elicited_statistics: dict[str, tf.Tensor],
+        expert_elicited_statistics: dict[str, Any],
         initializer: Initializer,
         parameters: list[Parameter],
         trainer: Trainer,

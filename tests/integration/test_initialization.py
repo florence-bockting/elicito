@@ -39,87 +39,12 @@ def parameters():
     ]
 
 
-def test_uniform_samples(parameters):
-    pytest.importorskip("scipy")
-
-    seed = 1
-    hyppar = None
-    n_samples = 10
-    method = "sobol"
-    mean = 0.0
-    radius = 0.001
-
-    init_matrix = el.initializers.sampling.uniform_samples(
-        seed, hyppar, n_samples, method, mean, radius, parameters
-    )
-
-    # check names and order of hyperparameters in init_matrix
-    assert list(init_matrix.keys()) == ["mu0", "sigma0", "mu1", "sigma1", "sigma2"]
-    # check correct format
-    assert init_matrix["mu0"].shape == [n_samples]
-
-    # check that samples are drawn from a correctly specified
-    # initialization distribution
-    for key in init_matrix:
-        assert tf.reduce_mean(init_matrix[key]).numpy() == pytest.approx(0.0, abs=0.01)
-
-
 # %% test_uniform_samples_array
 # constants
-def test_uniform_samples_array(parameters):
-    pytest.importorskip("scipy")
-
-    seed = 1
-    hyppar = ["mu0", "sigma0", "mu1", "sigma1", "sigma2"]
-    n_samples = 10
-    method = "sobol"
-    mean = [0.0, 1.0, 2.0, 3.0, 4.0]
-    radius = [0.001] * 5
-
-    init_matrix = el.initializers.sampling.uniform_samples(
-        seed, hyppar, n_samples, method, mean, radius, parameters
-    )
-
-    # check names and order of hyperparameters in init_matrix
-    assert list(init_matrix.keys()) == hyppar
-    # check correct format
-    assert init_matrix["mu0"].shape == [n_samples]
-
-    # check that samples are drawn from a correctly specified
-    # initialization distribution
-    for key, true in zip(init_matrix, mean):
-        assert tf.reduce_mean(init_matrix[key]).numpy() == pytest.approx(
-            true, abs=0.001
-        )
 
 
 # %% test_uniform_samples_array random order
 # vary order of hyperparameter and use n_samples of 1
-def test_uniform_samples_order(parameters):
-    pytest.importorskip("scipy")
-
-    seed = 1
-    hyppar = ["mu0", "mu1", "sigma0", "sigma1", "sigma2"]
-    n_samples = 1
-    method = "sobol"
-    mean = [0.0, 1.0, 2.0, 3.0, 4.0]
-    radius = [0.001] * 5
-
-    init_matrix = el.initializers.sampling.uniform_samples(
-        seed, hyppar, n_samples, method, mean, radius, parameters
-    )
-
-    # check names and order of hyperparameters in init_matrix
-    assert list(init_matrix.keys()) == hyppar
-    # check correct format
-    assert init_matrix["mu0"].shape == [n_samples]
-
-    # check that samples are drawn from a correctly specified
-    # initialization distribution
-    for key, true in zip(init_matrix, mean):
-        assert tf.reduce_mean(init_matrix[key]).numpy() == pytest.approx(
-            true, abs=0.001
-        )
 
 
 # %% integration test

@@ -10,6 +10,7 @@ import pytest
 
 import elicito as el
 from elicito.models import (
+    all_finite,
     nonfinite_fraction,
     simulate_and_elicit,
     simulate_from_generator,
@@ -110,6 +111,11 @@ def test_simulate_and_elicit_runs_the_whole_forward_pass():
 
     assert prior_samples.shape == (2, 50, 2)
     assert elicits["ypred"].shape == (2, 3)
+
+
+def test_all_finite_reports_an_infinite_value():
+    assert all_finite({"y": jnp.array([[1.0, 2.0], [3.0, 4.0]])}) is True
+    assert all_finite({"y": jnp.array([[1.0, jnp.inf], [3.0, 4.0]])}) is False
 
 
 def test_nonfinite_fraction_counts_the_values_that_are_not_finite():
