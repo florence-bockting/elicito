@@ -12,7 +12,7 @@ jobs:
     strategy:
       matrix:
         os: [ "ubuntu-latest" ]
-        python-version: [ "3.11" ]
+        python-version: [ "3.12" ]
     runs-on: "${{ matrix.os }}"
     steps:
       - name: Check out repository
@@ -78,7 +78,7 @@ jobs:
       matrix:
         os: [ "ubuntu-latest" ]
         # Test against all security and bugfix versions: https://devguide.python.org/versions/
-        python-version: ["3.11", "3.12", "3.13" ]
+        python-version: ["3.12", "3.13" ]
     runs-on: "${{ matrix.os }}"
     defaults:
       run:
@@ -126,7 +126,7 @@ jobs:
         # Only test against the oldest supported python version
         # because python is itself a direct dependency
         # (so we're testing against the lowest direct python too).
-        python-version: [ "3.11" ]
+        python-version: [ "3.12" ]
     runs-on: "${{ matrix.os }}"
     defaults:
       run:
@@ -166,7 +166,7 @@ jobs:
         os: [ "ubuntu-latest" ]
         # Just test against one Python version, this is just a helper.
         # The real work happens in the test PyPI install
-        python-version: [ "3.11" ]
+        python-version: [ "3.12" ]
     runs-on: "${{ matrix.os }}"
     defaults:
       run:
@@ -198,7 +198,7 @@ jobs:
       matrix:
         os: [ "ubuntu-latest" ]
         # Test against all security and bugfix versions: https://devguide.python.org/versions/
-        python-version: ["3.11", "3.12", "3.13" ]
+        python-version: ["3.12", "3.13" ]
     runs-on: "${{ matrix.os }}"
     steps:
       - name: Check out repository
@@ -219,7 +219,7 @@ jobs:
     strategy:
       matrix:
         os: [ "ubuntu-latest" ]
-        python-version: [ "3.11" ]
+        python-version: [ "3.12" ]
     runs-on: "${{ matrix.os }}"
     steps:
       - name: Check out repository
@@ -251,7 +251,7 @@ jobs:
     strategy:
       matrix:
         os: [ "ubuntu-latest" ]
-        python-version: [ "3.11" ]
+        python-version: [ "3.12" ]
     runs-on: "${{ matrix.os }}"
     steps:
       - name: Check out repository
