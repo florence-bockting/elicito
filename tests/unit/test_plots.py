@@ -322,3 +322,31 @@ def test_plots_accept_a_cmaes_fit():
     el.plots.hyperparameter(eliobj)
     el.plots.prior_joint(eliobj)
     plt.close("all")
+
+
+def test_the_marginals_plot_draws_one_replication_of_a_deep_prior():
+    import jax.numpy as jnp
+    import numpyro.distributions as dist
+
+    def model(beta0, sigma, *, key):
+        return dict(
+            y=dist.Normal(beta0 + jnp.array([-1.0, 0.0, 1.0]), sigma).sample(key)
+        )
+
+    eliobj = el.Elicit(
+        model=model,
+        parameters={"beta0": el.prior(), "sigma": el.prior(lower=0.0)},
+        targets=[el.quantiles("y", probs=(0.25, 0.5, 0.75))],
+        network=el.flow(num_layers=2, width=8, depth=1),
+        optimizer="adam",
+        seeds=(0,),
+        epochs=3,
+        B=4,
+        num_samples=50,
+        verbose=False,
+    )
+    eliobj.fit({"y": [0.0, 1.0, 2.0]})
+
+    fig, subfigs = el.plots.marginals(eliobj, span=2)
+
+    assert len(subfigs) == 2

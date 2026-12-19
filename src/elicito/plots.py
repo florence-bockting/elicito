@@ -1319,7 +1319,7 @@ def _convergence_plot(  # noqa: PLR0913
                 ax.plot(elicits[i, :, n_hyp], color="black", lw=2, alpha=0.5)
         else:
             avg_hyp = np.mean(elicits[0, -span:, n_hyp])
-            ax.axhline(avg_hyp.numpy(), color="darkgrey", linestyle="dotted")
+            ax.axhline(float(avg_hyp), color="darkgrey", linestyle="dotted")
             ax.plot(elicits[0, :, n_hyp], color="black", lw=2)
 
         # Formatting
