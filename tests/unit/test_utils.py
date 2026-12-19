@@ -17,7 +17,6 @@ import elicito as el
 from elicito._storage import save, save_as_pkl
 from elicito.fit import Fit
 from elicito.parameters.bijections import DoubleBound, LowerBound, UpperBound
-from elicito.utils import gumbel_softmax_trick
 
 tfd = tfp.distributions
 
@@ -312,38 +311,6 @@ def test_save_and_load_name(eliobj, fit, test_file):
 
     # clean-up directory
     shutil.rmtree("results/parametric_prior")
-
-
-def test_gumble_softmax_trick_assert():
-    likelihood = tfd.Poisson(rate=tf.ones((3, 2, 4)))
-
-    # check assert statement
-    with pytest.raises(ValueError, match="batch_shape"):
-        gumbel_softmax_trick(likelihood, upper_thres=10)
-
-
-def test_gumble_softmax_trick():
-    B, S, N = 2, 3, 4
-
-    valid_likelihood = tfd.Poisson(rate=tf.ones((B, S, N, 1)) * 2.0)
-
-    upper_thres = 10
-    temp = 1.6
-
-    ypred = gumbel_softmax_trick(valid_likelihood, upper_thres=upper_thres, temp=temp)
-
-    # Expected shape: (B, S, N)
-    assert ypred.shape == (2, 3, 4)
-
-    # Must be finite
-    assert tf.math.reduce_all(tf.math.is_finite(ypred))
-
-    # Values should be in [0, upper_thres]
-    assert np.all(ypred.numpy() >= 0)
-    assert np.all(ypred.numpy() <= upper_thres)
-
-    # dtype should be float32
-    assert ypred.dtype == tf.float32
 
 
 @pytest.mark.parametrize("relative", [True, False])

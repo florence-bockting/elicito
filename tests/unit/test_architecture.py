@@ -157,3 +157,21 @@ def test_pytensor_translator_does_not_import_elicito():
                 found.append(module)
 
     assert not found
+
+
+# modules that run on JAX; each step of the migration adds its modules
+JAX_MODULES = ["elicito.losses", "elicito.targets"]
+TENSORFLOW = {"tensorflow", "tensorflow_probability", "tf_keras"}
+
+
+@pytest.mark.parametrize("module", JAX_MODULES)
+def test_module_does_not_import_tensorflow(module):
+    tree = ast.parse(FILES[module].read_text())
+    found = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found.update(a.name.split(".")[0] for a in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module is not None:
+            found.add(node.module.split(".")[0])
+
+    assert not found & TENSORFLOW
