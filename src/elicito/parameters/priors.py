@@ -4,16 +4,16 @@ Trainable prior model, and sampling from it
 
 from typing import Any, Callable, Optional, Union
 
-import tensorflow as tf
-import tensorflow_probability as tfp  # type: ignore
+import equinox as eqx
+import jax
+import jax.numpy as jnp
 
-from elicito.parameters._base import seed_pair
 from elicito.parameters.methods import get_method
 from elicito.types import ExpertDict, NFDict, Parameter, Trainer
 
 
 # initalize generator model
-class Priors(tf.Module):
+class Priors(eqx.Module):
     """
     Initialize the hyperparameters (i.e., trainable variables)
 
@@ -45,10 +45,17 @@ class Priors(tf.Module):
         Seed used for learning.
     """
 
+    ground_truth: bool
+    trainer: Trainer
+    parameters: list[Parameter]
+    network: Optional[NFDict]
+    expert: ExpertDict
+    init_priors: Any
+
     def __init__(  # noqa: PLR0913
         self,
         ground_truth: bool,
-        init_matrix_slice: Optional[dict[str, tf.Tensor]],
+        init_matrix_slice: Optional[dict[str, jax.Array]],
         trainer: Trainer,
         parameters: list[Parameter],
         network: Optional[NFDict],
@@ -56,20 +63,15 @@ class Priors(tf.Module):
         seed: int,
     ):
         self.ground_truth = ground_truth
-        self.init_matrix_slice = init_matrix_slice
         self.trainer = trainer
         self.parameters = parameters
         self.network = network
         self.expert = expert
-        # initialize new attribute
-        self.init_priors: Optional[dict[str, tf.Tensor]]
-        # set seed
-        tf.random.set_seed(seed)
         # initialize hyperparameter for learning (if true hyperparameter
         # are given, no initialization is needed)
         if not self.ground_truth:
             self.init_priors = intialize_priors(
-                self.init_matrix_slice,
+                init_matrix_slice,
                 self.trainer["method"],
                 seed,
                 self.parameters,
@@ -105,7 +107,7 @@ class Priors(tf.Module):
 
 
 def intialize_priors(
-    init_matrix_slice: Optional[dict[str, tf.Tensor]],
+    init_matrix_slice: Optional[dict[str, jax.Array]],
     method: str,
     seed: int,
     parameters: list[Parameter],
@@ -141,13 +143,11 @@ def intialize_priors(
         returns initialized prior distributions ready for prior sampling.
 
     """
-    tf.random.set_seed(seed)
     return get_method(method).build(parameters, network, init_matrix_slice, seed)
 
 
-@tf.autograph.experimental.do_not_convert  # type: ignore [misc]
 def sample_from_priors(  # noqa: PLR0913
-    initialized_priors: Union[None, dict[str, tf.Tensor], Callable[[Any], Any]],
+    initialized_priors: Union[None, dict[str, jax.Array], Callable[[Any], Any]],
     ground_truth: bool,
     num_samples: int,
     B: int,
@@ -211,28 +211,16 @@ def sample_from_priors(  # noqa: PLR0913
         else:
             # joint priors: the dict order must match the model
             truths = list(truth.values())
-        # one stateless seed per distribution, see `ParametricPrior.sample`
-        seeds = tfp.random.split_seed(seed_pair(seed), n=len(truths), salt="truth")
-        for pr, pr_seed in zip(truths, seeds):
-            # sample from the prior distribution
-            prior_sample = pr.sample((1, rep_true), seed=pr_seed)
-            # ensure that all samples have the same shape
-            try:
-                prior_sample.shape
-            except AttributeError:
-                prior = prior_sample
-            else:
-                if len(prior_sample.shape) < 3:  # noqa: PLR2004
-                    prior = tf.expand_dims(prior_sample, -1)
-                else:
-                    prior = prior_sample
-
-            priors.append(prior)
-        # concatenate all prior samples into one tensor
-        if type(priors[0]) is list:
-            priors = priors[0]
-        prior_samples = tf.concat(priors, axis=-1)
-        return prior_samples
+        # one key per distribution, see `ParametricPrior.sample`; the fold
+        # keeps these draws apart from the draws of the learned prior
+        key = jax.random.fold_in(jax.random.key(seed), 1)
+        for pr, pr_key in zip(truths, jax.random.split(key, len(truths))):
+            prior_sample = pr.sample(pr_key, (1, rep_true))
+            # a univariate distribution gets a last axis of length 1
+            if prior_sample.ndim < 3:  # noqa: PLR2004
+                prior_sample = prior_sample[..., None]
+            priors.append(prior_sample)
+        return jnp.concatenate(priors, axis=-1)
 
     return get_method(method).sample(
         initialized_priors, parameters, network, B, num_samples, seed

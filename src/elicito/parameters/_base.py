@@ -84,12 +84,8 @@ def _constraints(parameters: list[Parameter]) -> dict[str, Any]:
 
 
 def hyperparameter_values(
-    variables: Any, parameters: list[Parameter]
+    variables: dict[str, Any], parameters: list[Parameter]
 ) -> dict[str, Any]:
     """Map each hyperparameter name to its value on the constrained scale."""
     constraints = _constraints(parameters)
-    values: dict[str, Any] = {}
-    for var in variables:
-        name = var.name[:-2].split(".")[1]
-        values[name] = constraints[name](var)
-    return values
+    return {name: constraints[name](value) for name, value in variables.items()}

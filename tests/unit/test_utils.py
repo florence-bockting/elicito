@@ -16,7 +16,6 @@ import xarray as xr
 import elicito as el
 from elicito._storage import save, save_as_pkl
 from elicito.fit import Fit
-from elicito.parameters.bijections import DoubleBound, LowerBound, UpperBound
 
 tfd = tfp.distributions
 
@@ -94,88 +93,10 @@ def test_save_as_pkl():
     assert loaded_obj == test_object
 
 
-@pytest.fixture
-def doublebound():
-    return DoubleBound(lower=1.0, upper=5.0)
-
-
-@pytest.mark.parametrize("x", [3.5, 1.0, 5.0, [1.5, 2.5, 3.5, 4.5]])
-def test_forward_inverse_doublebound(doublebound, x):
-    x = tf.constant(x, dtype=tf.float32)
-    y = doublebound.forward(x)
-    x_recovered = doublebound.inverse(y)
-
-    np.testing.assert_allclose(x, x_recovered, rtol=1e-6)
-
-
-@pytest.mark.parametrize("x", [-3.0, 1.0, 3.0, [-2.0, 0.0, 2.0]])
-def test_inverse_forward_doublebound(doublebound, x):
-    y = tf.constant(x, dtype=tf.float32)
-    x = doublebound.inverse(y)
-    y_recovered = doublebound.forward(x)
-
-    np.testing.assert_allclose(y, y_recovered, rtol=1e-6)
-
-
-@pytest.mark.parametrize("p", [0.4, 0.0, 1.0, [0.1, 0.5, 0.9]])
-def test_logit_doublebound(doublebound, p):
-    u = tf.constant(p, dtype=tf.float32)
-    v = doublebound.logit(u)
-    u_recovered = doublebound.inv_logit(v)
-
-    np.testing.assert_allclose(u, u_recovered, rtol=1e-6)
-
-
-@pytest.fixture
-def lowerbound():
-    return LowerBound(lower=1.0)
-
-
-@pytest.mark.parametrize("x", [3.5, 1.0, 5.0, [1.5, 2.5, 3.5, 4.5]])
-def test_forward_inverse_lowerbound(lowerbound, x):
-    x = tf.constant(x, dtype=tf.float32)
-    y = lowerbound.forward(x)
-    x_recovered = lowerbound.inverse(y)
-
-    np.testing.assert_allclose(x, x_recovered, rtol=1e-6)
-
-
-@pytest.mark.parametrize("x", [-3.0, 1.0, 3.0, [-2.0, 0.0, 2.0]])
-def test_inverse_forward_lowerbound(lowerbound, x):
-    y = tf.constant(x, dtype=tf.float32)
-    x = lowerbound.inverse(y)
-    y_recovered = lowerbound.forward(x)
-
-    np.testing.assert_allclose(y, y_recovered, rtol=1e-6)
-
-
 class TestModel:
     def __call__(self, prior_samples):
         b0 = tfd.Normal(0, 1).sample((3, 3, 1))
         return dict(prior_samples=prior_samples, b0=b0)
-
-
-@pytest.fixture
-def upperbound():
-    return UpperBound(upper=5.0)
-
-
-@pytest.mark.parametrize("x", [3.5, 1.0, 5.0, [1.5, 2.5, 3.5, 4.5]])
-def test_forward_inverse_upperbound(upperbound, x):
-    x = tf.constant(x, dtype=tf.float32)
-    y = upperbound.forward(x)
-    x_recovered = upperbound.inverse(y)
-
-    np.testing.assert_allclose(x, x_recovered, rtol=1e-6)
-
-
-@pytest.mark.parametrize("x", [-3.0, 1.0, 3.0, [-2.0, 0.0, 2.0]])
-def test_inverse_forward_upperbound(upperbound, x):
-    y = tf.constant(x, dtype=tf.float32)
-    x = upperbound.inverse(y)
-    y_recovered = upperbound.forward(x)
-
-    np.testing.assert_allclose(y, y_recovered, rtol=1e-6)
 
 
 class DummyEliobj_empty:

@@ -5,16 +5,10 @@ Constructors for the building blocks of an elicitation method
 import inspect
 from typing import Any, Callable, Optional
 
-import tensorflow as tf
-import tensorflow_probability as tfp  # type: ignore
+import jax.numpy as jnp
+from numpyro.distributions import constraints, transforms
 
 from elicito import losses
-from elicito.parameters.bijections import (
-    DoubleBound,
-    LowerBound,
-    UpperBound,
-)
-from elicito.parameters.bijections import identity as identity_bijection
 from elicito.types import (
     ExpertDict,
     Hyper,
@@ -25,7 +19,83 @@ from elicito.types import (
     VariableType,
 )
 
-tfd = tfp.distributions
+INF = float("inf")
+
+
+def _transform(lower: float, upper: float) -> tuple[Any, str]:
+    """
+    Transform from the real line into the interval (lower, upper)
+
+    A bound on one side uses the softplus, bounds on both sides the logit.
+
+    Parameters
+    ----------
+    lower
+        Lower bound, or ``-inf``.
+
+    upper
+        Upper bound, or ``inf``.
+
+    Returns
+    -------
+    transform, name :
+        The NumPyro transform and its short name.
+    """
+    if lower != -INF and upper == INF:
+        parts = [transforms.SoftplusTransform(), transforms.AffineTransform(lower, 1.0)]
+        return transforms.ComposeTransform(parts), "softplusL"
+    if lower == -INF and upper != INF:
+        parts = [
+            transforms.SoftplusTransform(),
+            transforms.AffineTransform(upper, -1.0),
+        ]
+        return transforms.ComposeTransform(parts), "softplusU"
+    if lower != -INF and upper != INF:
+        parts = [
+            transforms.SigmoidTransform(),
+            transforms.AffineTransform(lower, upper - lower),
+        ]
+        return transforms.ComposeTransform(parts), "invlogit"
+    return transforms.IdentityTransform(), "identity"
+
+
+def _check_argument(family: Any, arg: str) -> None:
+    """Raise if the family has no argument of this name"""
+    if arg not in inspect.signature(family).parameters:
+        msg = f"{family.__name__} has no argument '{arg}'."
+        raise ValueError(msg)
+
+
+def _infer(family: Any, arg: str, hyp: Hyper) -> Hyper:
+    """Take the transform of a hyperparameter without bounds from the family"""
+    if hyp["lower"] is not None or hyp["upper"] is not None:
+        return hyp
+    support = getattr(family, "arg_constraints", None)
+    if support is None:
+        msg = (
+            f"{family.__name__} gives no constraint for '{arg}'. Give the "
+            f"bounds with el.hyper('{hyp['name']}', lower=..., upper=...)."
+        )
+        raise ValueError(msg)
+    constraint = support.get(arg)
+    if isinstance(constraint, type(constraints.dependent)):
+        msg = (
+            f"The constraint of '{arg}' in {family.__name__} depends on other "
+            f"arguments. Give the bounds with el.hyper('{hyp['name']}', "
+            "lower=..., upper=...)."
+        )
+        raise ValueError(msg)  # noqa: TRY004
+    lower = float(getattr(constraint, "lower_bound", -INF))
+    upper = float(getattr(constraint, "upper_bound", INF))
+    transform, name = _transform(lower, upper)
+    return Hyper(
+        **{
+            **hyp,
+            "constraint": transform,
+            "unconstrain": transform.inv,
+            "constraint_name": name,
+        }
+    )
 
 
 class Dtype:
@@ -63,7 +133,7 @@ class Dtype:
         self.vtype = vtype
         self.dim = dim
 
-    def __call__(self, x: tf.Tensor) -> tf.Tensor:
+    def __call__(self, x: Any) -> Any:
         """
         Apply data type to input x
 
@@ -77,23 +147,20 @@ class Dtype:
         :
             input x with correct type
         """
-        if self.vtype == VariableType.real:
-            dtype_dim = tf.cast(x, dtype=tf.float32)
+        value = jnp.asarray(x, dtype=jnp.float32)
         if self.vtype == VariableType.array:
-            dtype_dim = tf.constant(x, dtype=tf.float32, shape=(self.dim,))
+            return jnp.broadcast_to(value, (self.dim,))
         if self.vtype == VariableType.cov:
-            dtype_dim = tf.constant(x, dtype=tf.float32, shape=(self.dim, self.dim))
+            return jnp.broadcast_to(value, (self.dim, self.dim))
         if self.vtype == VariableType.cov2tril:
-            dtype_dim = tf.linalg.cholesky(
-                tf.constant(x, dtype=tf.float32, shape=(self.dim, self.dim))
-            )
-        return dtype_dim
+            return jnp.linalg.cholesky(jnp.broadcast_to(value, (self.dim, self.dim)))
+        return value
 
 
 def hyper(  # noqa: PLR0913
     name: str,
-    lower: float = float("-inf"),
-    upper: float = float("inf"),
+    lower: float | None = None,
+    upper: float | None = None,
     vtype: VariableType = VariableType.real,
     dim: int = 1,
     shared: bool = False,
@@ -165,7 +232,7 @@ def hyper(  # noqa: PLR0913
         msg = "Upper must be either 'inf' or a float." "Other strings are not allowed."
         raise ValueError(msg)
 
-    if lower > upper:
+    if lower is not None and upper is not None and lower > upper:
         msg = "The value for 'lower' must be smaller than the value for 'upper'."
         raise ValueError(msg)
 
@@ -182,38 +249,23 @@ def hyper(  # noqa: PLR0913
         msg = "For vtype='array', the 'dim' argument must have a value greater 1."
         raise ValueError(msg)
 
-    # constraints
-    # only lower bound
-    if (lower != float("-inf")) and (upper == float("inf")):
-        lower_bound = LowerBound(lower=lower)
-        transform = lower_bound.inverse
-        unconstrain = lower_bound.forward
-        constraint_name = "softplusL"
-    # only upper bound
-    elif (upper != float("inf")) and (lower == float("-inf")):
-        upper_bound = UpperBound(upper=upper)
-        transform = upper_bound.inverse
-        unconstrain = upper_bound.forward
-        constraint_name = "softplusU"
-    # upper and lower bound
-    elif (upper != float("inf")) and (lower != float("-inf")):
-        double_bound = DoubleBound(lower=lower, upper=upper)
-        transform = double_bound.inverse  # type: ignore
-        unconstrain = double_bound.forward  # type: ignore
-        constraint_name = "invlogit"
-    # unbounded
+    # without bounds, el.prior takes the transform from the family
+    if lower is None and upper is None:
+        transform, constraint_name = _transform(-INF, INF)
     else:
-        transform = identity_bijection  # type: ignore
-        unconstrain = identity_bijection
-        constraint_name = "identity"
+        transform, constraint_name = _transform(
+            -INF if lower is None else lower, INF if upper is None else upper
+        )
 
     # value type
     dtype_dim = Dtype(vtype, dim)
 
     hyper_dict: Hyper = dict(
         name=name,
+        lower=lower,
+        upper=upper,
         constraint=transform,
-        unconstrain=unconstrain,
+        unconstrain=transform.inv,
         constraint_name=constraint_name,
         vtype=dtype_dim,
         dim=dim,
@@ -284,41 +336,88 @@ def parameter(
     # check whether keys of hyperparams dict correspond to arguments of family
     if hyperparams is not None:
         for key in hyperparams:
-            if key not in inspect.getfullargspec(family)[0]:
-                raise ValueError(  # noqa: TRY003
-                    f"'{family.__module__.split('.')[-1]}'"
-                    f" family has no argument '{key}'. Check keys of "
-                    "'hyperparams' dict."
-                )
+            _check_argument(family, key)
 
-    # constraints
-    # only lower bound
-    if (lower != float("-inf")) and (upper == float("inf")):
-        lower_bound = LowerBound(lower)
-        transform = lower_bound.inverse
-        constraint_name: str = "softplusL"
-    # only upper bound
-    elif (upper != float("inf")) and (lower == float("-inf")):
-        upper_bound = UpperBound(upper)
-        transform = upper_bound.inverse
-        constraint_name = "softplusU"
-    # upper and lower bound
-    elif (upper != float("inf")) and (lower != float("-inf")):
-        double_bound = DoubleBound(lower, upper)
-        transform = double_bound.inverse  # type: ignore
-        constraint_name = "invlogit"
-    # unbounded
-    else:
-        transform = identity_bijection  # type: ignore
-        constraint_name = "identity"
+    transform, constraint_name = _transform(lower, upper)
 
     return Parameter(
         name=name,
         family=family,
         hyperparams=hyperparams,
         constraint_name=constraint_name,
-        constraint=transform,  # type: ignore
+        constraint=transform,
     )
+
+
+def prior(
+    family: Any = None,
+    *,
+    lower: float = -INF,
+    upper: float = INF,
+    **hyperparameters: Any,
+) -> Parameter:
+    """
+    Specify the prior of a model parameter
+
+    The name of the parameter is its key in the ``parameters`` dict.
+
+    Parameters
+    ----------
+    family
+        NumPyro distribution class, for example `dist.Normal`. Without a
+        family, a deep prior learns the distribution of the parameter.
+
+    lower, upper
+        Bounds of the parameter itself, for a deep prior.
+
+    **hyperparameters
+        One keyword argument for each argument of the family. A string names
+        a trainable hyperparameter; `el.hyper` gives it options; a number is
+        a fixed value. A hyperparameter without bounds takes the constraint
+        of the family argument, for example a positive `scale`.
+
+    Returns
+    -------
+    param_dict :
+        Specification of the prior.
+
+    Raises
+    ------
+    ValueError
+        The family has no argument of a given name, or gives no constraint
+        for a hyperparameter without bounds.
+
+    Examples
+    --------
+    >>> el.prior(dist.Normal, loc="mu0", scale="sigma0")  # doctest: +SKIP
+    >>> el.prior(dist.HalfNormal, scale=el.hyper("s", shared=True))  # doctest: +SKIP
+    """
+    if family is None and hyperparameters:
+        msg = "A prior without a family takes no hyperparameters."
+        raise ValueError(msg)
+    hyperparams: dict[str, Hyper] = {}
+    fixed: dict[str, Any] = {}
+    for arg, value in hyperparameters.items():
+        _check_argument(family, arg)
+        spec = hyper(value) if isinstance(value, str) else value
+        if isinstance(spec, dict):
+            hyperparams[arg] = _infer(family, arg, spec)  # type: ignore [arg-type]
+        else:
+            fixed[arg] = spec
+    transform, constraint_name = _transform(lower, upper)
+    return Parameter(
+        name="",
+        family=family,
+        hyperparams=None if family is None else hyperparams,
+        constraint_name=constraint_name,
+        constraint=transform,
+        fixed=fixed,
+    )
+
+
+def _name_priors(priors: dict[str, Parameter]) -> list[Parameter]:
+    """Turn the dict of priors into the list of named parameters"""
+    return [Parameter(**{**p, "name": name}) for name, p in priors.items()]
 
 
 class Queries:

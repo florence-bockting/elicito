@@ -29,6 +29,7 @@ from elicito.specs import (
     identity,
     parameter,
     partial,
+    prior,
     quantiles,
     queries,
 )
@@ -55,6 +56,7 @@ __all__ = [
     "parameters",
     "partial",
     "plots",
+    "prior",
     "quantiles",
     "queries",
     "specs",

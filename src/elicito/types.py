@@ -6,7 +6,7 @@ from collections.abc import Callable
 from enum import Enum
 from typing import Any, TypedDict
 
-import tensorflow as tf
+import jax
 
 
 class Hyper(TypedDict):
@@ -15,8 +15,10 @@ class Hyper(TypedDict):
     """
 
     name: str
-    constraint: Callable[[float], tf.Tensor]
-    unconstrain: Callable[[Any], tf.Tensor]
+    lower: float | None
+    upper: float | None
+    constraint: Callable[[Any], Any]
+    unconstrain: Callable[[Any], Any]
     constraint_name: str
     vtype: Callable[[Any], Any]
     dim: int
@@ -26,13 +28,14 @@ class Hyper(TypedDict):
 class Parameter(dict[str, Any]):
     """Class for specification of a parameter, inheriting from `dict`."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         name: str,
         family: Any,
         hyperparams: dict[str, Hyper] | None,
         constraint_name: str,
         constraint: Callable[[float], float],
+        fixed: dict[str, Any] | None = None,
     ):
         super().__init__(
             name=name,
@@ -40,12 +43,14 @@ class Parameter(dict[str, Any]):
             hyperparams=hyperparams,
             constraint_name=constraint_name,
             constraint=constraint,
+            fixed={} if fixed is None else fixed,
         )
         self.name: str = name
         self.family: Any = family
         self.hyperparams: dict[str, Hyper] | None = hyperparams
         self.constraint_name: str = constraint_name
         self.constraint: Callable[[float], float] = constraint
+        self.fixed: dict[str, Any] = {} if fixed is None else fixed
 
     def __str__(self) -> str:
         """Return a readable summary of the object."""
@@ -65,6 +70,15 @@ class Parameter(dict[str, Any]):
     def __repr__(self) -> str:
         """Return a readable summary of the object."""
         return self.__str__()
+
+
+# a dict subclass is one opaque leaf for JAX; as a node, a module that holds
+# the parameters, such as `Priors`, can be compiled with `eqx.filter_jit`
+jax.tree_util.register_pytree_node(
+    Parameter,
+    lambda p: (tuple(p.values()), tuple(p.keys())),
+    lambda keys, values: Parameter(**dict(zip(keys, values))),
+)
 
 
 class QueriesDict(TypedDict, total=False):

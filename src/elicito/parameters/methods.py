@@ -4,8 +4,6 @@ Protocol of the prior-learning methods, and their registry
 
 from typing import Any, Protocol
 
-import tensorflow as tf
-
 from elicito.parameters.deep import DeepPrior
 from elicito.parameters.parametric import ParametricPrior
 from elicito.types import (
@@ -24,7 +22,7 @@ class PriorMethod(Protocol):
         self,
         parameters: list[Parameter],
         network: NFDict | None,
-        init_matrix_slice: dict[str, tf.Tensor] | None,
+        init_matrix_slice: dict[str, Any] | None,
         seed: int,
     ) -> Any:
         """Create the trainable prior object."""
