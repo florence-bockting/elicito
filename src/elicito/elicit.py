@@ -436,17 +436,13 @@ class Elicit:
                 opt_str = "optax optimizer"
 
         get_num_hyperpar: int | str
-        if hasattr(self, "results") and self.trainer["method"] == "deep_prior":
-            get_num_hyperpar = utils.compute_num_weights(
-                self.results[0]["num_NN_weights"]  # type: ignore
-            )
-
         if (self.trainer["method"] == "deep_prior") and (self.dry_run):
-            trainable_vars = self.dry_prior_model.init_priors.trainable_variables
-            num_NN_weights = [
-                trainable_vars[i].shape for i in range(len(trainable_vars))
-            ]
-            get_num_hyperpar = utils.compute_num_weights(num_NN_weights)
+            weights = parameters.methods.get_method("deep_prior").trainable_variables(
+                self.dry_prior_model
+            )
+            get_num_hyperpar = utils.compute_num_weights(
+                [leaf.shape for leaf in jax.tree_util.tree_leaves(weights)]
+            )
 
         elif self.trainer["method"] == "parametric_prior":
             get_num_hyperpar = sum(

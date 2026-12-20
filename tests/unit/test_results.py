@@ -150,3 +150,20 @@ def test_the_same_seeds_give_the_same_results_again():
 def test_elicit_builds_with_the_default_dry_run():
     eliobj = build(dry_run=True)
     assert eliobj.dry_elicits["y"].shape == (4, 3)
+
+
+def _num_weights(eliobj):
+    leaves = jax.tree_util.tree_leaves(
+        eqx.filter(eliobj.dry_prior_model.init_priors, eqx.is_inexact_array)
+    )
+    return sum(leaf.size for leaf in leaves)
+
+
+def test_the_summary_of_a_fitted_deep_prior_counts_the_weights_of_the_flow(deep):
+    assert f"Model hyperparameters: {_num_weights(deep)}\n" in repr(deep)
+
+
+def test_the_summary_of_an_unfitted_deep_prior_counts_the_weights_of_the_flow():
+    eliobj = build(network=el.flow(num_layers=2, width=8, depth=1))
+
+    assert f"Model hyperparameters: {_num_weights(eliobj)}\n" in repr(eliobj)
