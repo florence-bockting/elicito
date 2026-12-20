@@ -362,6 +362,15 @@ def translate(
     NotImplementedError
         the graph has an op without a rule
     """
+    from pytensor.graph.basic import clone_get_equiv
+
+    # PyMC gives each named variable a bound partial (str_repr) that the loky
+    # pickler of joblib cannot reduce. A copy of the graph has none, so a fit
+    # with several seeds can send the function to its workers.
+    copies = clone_get_equiv([], outputs, copy_inputs=False, copy_orphans=False)
+    outputs = [copies[v] for v in outputs]
+    inputs = [copies.get(v, v) for v in inputs]
+
     # nodes in topological order; each node follows its inputs. A given input
     # ends the walk, also an RV such as a prior: the caller gives its value.
     order: list[Any] = []

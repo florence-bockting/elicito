@@ -381,3 +381,33 @@ def test_select_with_coords_picks_one_column(coords_model):
     sims = {"epred": jnp.arange(6.0).reshape(1, 2, 3)}
     out = el.targets.computation_target_quantities(sims, None, eliobj.targets)
     np.testing.assert_array_equal(out["e1"], [[1.0, 4.0]])
+
+
+def test_model_pickles_for_the_parallel_workers(toy_model):
+    # PyMC gives each named variable a bound partial (str_repr); the loky
+    # pickler of joblib cannot reduce it
+    from joblib.externals.loky.backend.reduction import dumps
+
+    dumps(adapter_pymc.model(toy_model)())
+
+
+def test_fit_with_several_seeds(toy_model):
+    eliobj = el.Elicit(
+        model=toy_model,
+        targets=[el.quantiles("ypred", probs=(0.25, 0.5, 0.75))],
+        seeds=(1, 2),
+        epochs=2,
+        verbose=False,
+    )
+    eliobj.fit(
+        el.expert.simulator(
+            ground_truth={
+                "beta0": dist.Normal(5.0, 1.0),
+                "beta1": dist.Normal(2.0, 1.0),
+                "sigma": dist.HalfNormal(7.0),
+            },
+            num_samples=1_000,
+        )
+    )
+    loss = eliobj.results["history_stats/loss"]["total_loss"].values
+    assert np.isfinite(loss).all()
