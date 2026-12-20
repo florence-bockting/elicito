@@ -29,19 +29,14 @@
 # - [`parameters`][elicito.adapter.pymc.parameters] reads the priors of the
 #   PyMC model. `el.Elicit` calls it. Call it yourself to inspect the priors.
 # - [`model`][elicito.adapter.pymc.model] translates the PyMC model into a
-#   TensorFlow model. Only `el.Elicit` calls it.
+#   JAX model of one draw. Only `el.Elicit` calls it.
 # - [`set_hyperparameters`][elicito.adapter.pymc.set_hyperparameters] writes
 #   the learned values into the PyMC model. Call it after the fit.
 #
-# > **Note:** the adapter needs Python 3.12 or later and the optional
-# > dependency `pymc`. Install it with `pip install "elicito[pymc]"`.
+# > **Note:** the adapter needs the optional dependency `pymc`. Install it
+# > with `pip install "elicito[pymc]"`.
 
 # %% tags=["hide"]
-import os
-
-os.environ["TF_ENABLE_ONEDNN_OPTS"] = "0"
-os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
-
 import joblib
 
 
@@ -49,11 +44,7 @@ def _warm() -> None:
     import elicito  # noqa: F401
 
 
-joblib.Parallel(n_jobs=5)(joblib.delayed(_warm)() for _ in range(5))
-
-import tensorflow as tf
-
-tf.constant(0.0)
+_ = joblib.Parallel(n_jobs=5)(joblib.delayed(_warm)() for _ in range(5))
 
 # %% [markdown]
 # ## Imports
@@ -62,15 +53,13 @@ tf.constant(0.0)
 from typing import Any
 
 import arviz as az
+import jax.numpy as jnp
 import numpy as np
+import numpyro.distributions as dist
 import pymc as pm
-import tensorflow as tf
-import tensorflow_probability as tfp
 
 import elicito as el
 from elicito.adapter import pymc as adapter_pymc
-
-tfd = tfp.distributions
 
 # %% [markdown]
 # ## The PyMC model
@@ -119,25 +108,29 @@ with pm.Model() as pymc_model:
 # translates the model. The translated model returns every observed variable
 # and every `pm.Deterministic`, by name: here `ypred` and `epred`.
 #
-# `adapter_pymc.parameters` shows the priors that `elicito` reads.
+# `adapter_pymc.parameters` shows the priors that `elicito` reads, as a dict
+# of `el.prior` specs.
 
 # %%
-[(p["name"], p["family"].__name__) for p in adapter_pymc.parameters(pymc_model)]
+[
+    (name, p["family"].__name__)
+    for name, p in adapter_pymc.parameters(pymc_model).items()
+]
 
 # %% [markdown]
 # ## Target quantities
 #
 # The targets are those of the tutorial. `ypred` holds the outcome at the
 # three design points. `select=i` picks design point `i`. A target function
-# receives the model outputs by the names of its arguments.
+# receives the model outputs of one draw by the names of its arguments.
 
 
 # %%
 def custom_r2(ypred: Any, epred: Any) -> Any:
     """Compute the coefficient of determination"""
-    var_epred = tf.math.reduce_variance(epred, -1)
-    var_diff = tf.math.reduce_variance(tf.subtract(ypred, epred), -1)
-    return tf.divide(var_epred, var_epred + var_diff)
+    var_epred = jnp.var(epred)
+    var_diff = jnp.var(ypred - epred)
+    return var_epred / (var_epred + var_diff)
 
 
 PROBS = (0.05, 0.25, 0.50, 0.75, 0.95)
@@ -156,9 +149,9 @@ targets = [
 
 # %%
 ground_truth = {
-    "beta0": tfd.Normal(loc=5, scale=1),
-    "beta1": tfd.Normal(loc=2, scale=1),
-    "sigma": tfd.HalfNormal(scale=7.0),
+    "beta0": dist.Normal(loc=5.0, scale=1.0),
+    "beta1": dist.Normal(loc=2.0, scale=1.0),
+    "sigma": dist.HalfNormal(scale=7.0),
 }
 
 eliobj = el.Elicit(pymc_model, targets, seeds=(1, 2, 3, 4, 5), epochs=400)
@@ -173,6 +166,27 @@ fit = eliobj.fit(el.expert.simulator(ground_truth=ground_truth, num_samples=10_0
 for r in range(5):
     values = fit.hyperparameters(replication=r)
     print(r, {name: round(value, 2) for name, value in values.items()})
+
+# %% [markdown]
+# ## Check the replications
+#
+# The replications do not agree. Replications 1 and 2 learn `sigma2 = 0`:
+# their prior of `sigma` is a point mass at 0. The search failed there. The
+# final loss of each replication shows it: replications 1 and 2 end near 3,
+# the others near 1. `fit.best()` returns the replication with the lowest
+# loss.
+
+# %%
+print("final loss:", fit.summary()["loss"]["final_loss"].values.round(2))
+print("best replication:", fit.best())
+
+# %% [markdown]
+# Replication 0 has a low loss, but it learns `sigma1 = 0`. Different priors
+# can give the same answers: the targets do not tell the spread of `beta1`
+# from the spread of `beta0` and `sigma`.
+#
+# Check the final loss of each replication before you use a prior. Use the
+# best replication, or compare the priors of the good ones.
 
 # %% [markdown]
 # ## Back to PyMC
@@ -211,6 +225,8 @@ for r in range(5):
         random_seed=2026,
         progressbar=False,
         model=pymc_model,
+        # JAX runs threads; forkserver starts the chains without os.fork()
+        mp_ctx="forkserver",
     )
 
 # %% [markdown]
@@ -226,7 +242,10 @@ pc_prior = az.plot_dist(
 pc_prior.add_legend("model")
 
 # %% [markdown]
-# The posteriors of the five elicited priors.
+# The posteriors of the five elicited priors. The data have a noise of 2.
+# With replications 0, 3 and 4, the posterior of `sigma` is near 2.4. With
+# replications 1 and 2, it stays below 0.2: their prior holds `sigma` near
+# 0, and the data cannot move it.
 
 # %%
 pc_posterior = az.plot_dist(
