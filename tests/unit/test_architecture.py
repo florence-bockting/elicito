@@ -166,6 +166,8 @@ JAX_MODULES = [
     "elicito._panel",
     "elicito._settings",
     "elicito._storage",
+    "elicito.adapter._pytensor",
+    "elicito.adapter.pymc",
     "elicito.elicit",
     "elicito.fit",
     "elicito.initializers._base",

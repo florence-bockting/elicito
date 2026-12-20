@@ -14,32 +14,27 @@ The adapter needs Python 3.12 or later and the extra `elicito[pymc]`.
 from collections import Counter
 from typing import Any
 
+import jax.numpy as jnp
 import numpy as np
-import tensorflow as tf
-import tensorflow_probability as tfp  # type: ignore
+import numpyro.distributions as dist
+from numpyro.distributions import constraints
 
-from elicito.adapter._pytensor import _op_key, translate, vectorize
+from elicito.adapter._pytensor import _op_key, translate
 from elicito.exceptions import MissingOptionalDependencyError
-from elicito.specs import hyper, parameter
+from elicito.specs import hyper, prior
 from elicito.types import Parameter
 
-tfd = tfp.distributions
-
-# PyTensor random variable -> tfd family, and one entry per input of the
-# random variable: the tfd argument name, a value the input must equal, or
-# (tfd argument name, op): the input is that op of the pm.Data node
+# PyTensor random variable -> NumPyro family, and one entry per input of the
+# random variable: the NumPyro argument name, a value the input must equal, or
+# (NumPyro argument name, op): the input is that op of the pm.Data node
 FAMILIES: dict[str, tuple[Any, tuple[str | float | tuple[str, str], ...]]] = {
-    "NormalRV": (tfd.Normal, ("loc", "scale")),
-    "HalfNormalRV": (tfd.HalfNormal, (0.0, "scale")),
-    "UniformRV": (tfd.Uniform, ("low", "high")),
-    "BetaRV": (tfd.Beta, ("concentration1", "concentration0")),
+    "NormalRV": (dist.Normal, ("loc", "scale")),
+    "HalfNormalRV": (dist.HalfNormal, (0.0, "scale")),
+    "UniformRV": (dist.Uniform, ("low", "high")),
+    "BetaRV": (dist.Beta, ("concentration1", "concentration0")),
     # pm.Gamma(alpha, beta) gives GammaRV the scale 1 / beta
-    "GammaRV": (tfd.Gamma, ("concentration", ("rate", "Reciprocal"))),
+    "GammaRV": (dist.Gamma, ("concentration", ("rate", "Reciprocal"))),
 }
-# lower bound of a hyperparameter, by tfd argument name
-LOWER = dict.fromkeys(
-    ["scale", "rate", "concentration", "concentration1", "concentration0"], 0.0
-)
 
 
 def _unwrap(inp: Any, *ops: str) -> Any:
@@ -69,12 +64,12 @@ def _is_prior(rv: Any) -> bool:
     return any(isinstance(_unwrap(inp, "Reciprocal"), SharedVariable) for inp in params)
 
 
-def _specs(rv: Any) -> tuple[Any, dict[str, tuple[str, float]]]:
+def _specs(rv: Any) -> tuple[Any, dict[str, str]]:
     """
     Check the inputs of a prior
 
-    Return the tfd family, and for each tfd argument the name of its
-    `pm.Data` node and its lower bound.
+    Return the NumPyro family, and for each NumPyro argument the name of its
+    `pm.Data` node.
     """
     from pytensor.compile.sharedvalue import SharedVariable
     from pytensor.graph.basic import Constant
@@ -95,7 +90,7 @@ def _specs(rv: Any) -> tuple[Any, dict[str, tuple[str, float]]]:
             key, inp = entry, _unwrap(raw)
         is_data = isinstance(inp, SharedVariable) and bool(inp.name)
         if isinstance(key, str) and is_data and inp.type.ndim == 0:
-            specs[key] = (inp.name, LOWER.get(key, float("-inf")))
+            specs[key] = inp.name
         elif isinstance(key, float) and isinstance(inp, Constant):
             if np.any(inp.data != key):
                 msg = f"The prior of '{rv.name}' needs {key}, not {inp.data}."
@@ -109,7 +104,7 @@ def _specs(rv: Any) -> tuple[Any, dict[str, tuple[str, float]]]:
     return family, specs
 
 
-def parameters(model: Any) -> list[Parameter]:
+def parameters(model: Any) -> dict[str, Parameter]:
     """
     Read the priors of a PyMC model
 
@@ -120,6 +115,9 @@ def parameters(model: Any) -> list[Parameter]:
     `name[k-1]`, that share the hyperparameters. The generative model
     samples every other free random variable.
 
+    The hyperparameters take the constraints of the NumPyro family. The
+    bounds of a Uniform depend on each other, so they have no constraint.
+
     Parameters
     ----------
     model
@@ -128,7 +126,8 @@ def parameters(model: Any) -> list[Parameter]:
     Returns
     -------
     :
-        one parameter per prior, in the order of `model.free_RVs`
+        one `el.prior` spec per parameter, by name, in the order of
+        `model.free_RVs`
 
     Raises
     ------
@@ -159,56 +158,40 @@ def parameters(model: Any) -> list[Parameter]:
     # is one shared hyperparameter
     uses: Counter[str] = Counter()
     for rv, (_, specs) in zip(priors, checked, strict=True):
-        for hp_name, _ in specs.values():
+        for hp_name in specs.values():
             uses[hp_name] += _size(rv)
 
-    params = []
+    params = {}
     for rv, (family, specs) in zip(priors, checked, strict=True):
-        if rv.type.ndim == 0:
-            names = [rv.name]
-        else:
-            names = [f"{rv.name}[{i}]" for i in range(_size(rv))]
-        for name in names:
-            hyperparams = {
-                entry: hyper(hp_name, lower=lower, shared=uses[hp_name] > 1)
-                for entry, (hp_name, lower) in specs.items()
-            }
-            params.append(parameter(name=name, family=family, hyperparams=hyperparams))
+        # Any: the keys are family arguments, not the bounds of el.prior
+        hyperparams: dict[str, Any] = {}
+        for arg, hp_name in specs.items():
+            shared = uses[hp_name] > 1
+            if isinstance(family.arg_constraints.get(arg), type(constraints.dependent)):
+                hyperparams[arg] = hyper(
+                    hp_name, lower=float("-inf"), upper=float("inf"), shared=shared
+                )
+            else:
+                hyperparams[arg] = hyper(hp_name, shared=shared)
+        for name in _names(rv):
+            params[name] = prior(family, **hyperparams)
     return params
 
 
-def _resize_symbolic_rvs(model: Any, priors: list[Any], batch: Any) -> dict[Any, Any]:
-    """
-    Give each symbolic RV, such as a Wishart, the batch axes
-
-    `vectorize` cannot batch a symbolic RV, so PyMC resizes it. Its inputs
-    must not depend on a free random variable.
-    """
-    from pymc.distributions.distribution import SymbolicRandomVariable
-    from pymc.distributions.shape_utils import change_dist_size
-    from pytensor.graph.traversal import ancestors
-
-    resized = {}
-    for rv in model.free_RVs:
-        if rv in priors or not isinstance(rv.owner.op, SymbolicRandomVariable):
-            continue
-        if any(var in model.free_RVs for var in ancestors(rv.owner.inputs)):
-            msg = (
-                f"The adapter does not support '{rv.name}': its inputs depend "
-                "on a free random variable."
-            )
-            raise NotImplementedError(msg)
-        resized[rv] = change_dist_size(rv, batch, expand=True)
-    return resized
+def _names(rv: Any) -> list[str]:
+    """Names of the parameters of a prior: one for each of its scalars"""
+    if rv.type.ndim == 0:
+        return [rv.name]
+    return [f"{rv.name}[{i}]" for i in range(_size(rv))]
 
 
 def model(model: Any) -> type:
     """
     Translate a PyMC model into a generative model for `Elicit`
 
-    The generative model takes the samples of the priors that `parameters`
-    reads. It samples every other free random variable itself, once per
-    sample of the priors.
+    The generative model computes one draw. It takes the priors that
+    `parameters` reads, by name, and a JAX random key. It samples every
+    other free random variable itself.
 
     Parameters
     ----------
@@ -219,7 +202,7 @@ def model(model: Any) -> type:
     -------
     :
         generative model class; it returns every observed random variable
-        and every `pm.Deterministic`, by name, as float32
+        and every `pm.Deterministic` of one draw, by name, as float32
 
     Raises
     ------
@@ -227,11 +210,10 @@ def model(model: Any) -> type:
         pymc is not installed
 
     NotImplementedError
-        the adapter does not support an op of the model, or a symbolic
-        random variable, such as a Wishart, depends on a free random variable
+        the adapter does not support an op of the model
     """
     try:
-        import pytensor.tensor as pt
+        import pytensor  # noqa: F401
     except ImportError as exc:
         raise MissingOptionalDependencyError(
             "adapter.pymc", requirement="pymc"
@@ -246,38 +228,27 @@ def model(model: Any) -> type:
         ]
         for name in names
     }
-    # a batched input of shape (B, S, *shape) replaces each prior
+    # the caller gives the value of each prior; every other RV draws itself
     priors = [rv for rv in model.free_RVs if _is_prior(rv)]
-    batched = [
-        pt.tensor(rv.name, shape=(None, None, *rv.type.shape), dtype=rv.dtype)
-        for rv in priors
-    ]
-    replace = dict(zip(priors, batched, strict=True))
-    # the batch shape (B, S); every other RV draws once per batch element
-    batch = pt.lvector("batch", shape=(2,))
-    replace.update(_resize_symbolic_rvs(model, priors, batch))
-    outputs = vectorize([model[name] for name in names], replace, batch)
-
-    run = translate(outputs, [*batched, batch])
-    # the columns of prior_samples that hold each prior, in the order of
-    # the parameters
-    ends = np.cumsum([_size(rv) for rv in priors]).tolist()
-    starts = [0, *ends][:-1]
-    shapes = [tf.constant(rv.type.shape, dtype=tf.int32) for rv in priors]
+    run = translate([model[name] for name in names], priors)
+    parts = [(_names(rv), rv.type.shape) for rv in priors]
 
     class PyMCModel:
         """Generative model translated from a PyMC model"""
 
         dims: dict[str, list[tuple[str, Any]]] = output_dims
 
-        def __call__(self, prior_samples: Any, seed: Any) -> dict[str, Any]:
-            batch = tf.shape(prior_samples)[:2]
+        def __call__(self, *, key: Any, **params: Any) -> dict[str, Any]:
+            # a prior with k elements arrives as k scalars
             args = [
-                tf.reshape(prior_samples[:, :, a:b], tf.concat([batch, shape], 0))
-                for a, b, shape in zip(starts, ends, shapes, strict=True)
+                jnp.reshape(
+                    jnp.stack([jnp.asarray(params[n], jnp.float32) for n in scalars]),
+                    shape,
+                )
+                for scalars, shape in parts
             ]
             # a count, such as a Binomial draw, becomes a float for the targets
-            outputs = [tf.cast(out, tf.float32) for out in run([*args, batch], seed)]
+            outputs = [jnp.asarray(out, jnp.float32) for out in run(args, key)]
             return dict(zip(names, outputs, strict=True))
 
     return PyMCModel
