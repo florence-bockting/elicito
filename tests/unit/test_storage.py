@@ -26,17 +26,16 @@ def model(beta0, sigma, *, key):
     return dict(y=dist.Normal(beta0 + X, sigma).sample(key))
 
 
-def build(deep=False, loc="mu0", **settings):
+def build(deep=False, loc="mu0", beta0=None, network=None, **settings):
     if deep:
         parameters = {"beta0": el.prior(), "sigma": el.prior(lower=0.0)}
-        network = el.flow(num_layers=2, width=8, depth=1)
+        network = network or el.flow(num_layers=2, width=8, depth=1)
         initializer = None
     else:
         parameters = {
-            "beta0": el.prior(dist.Normal, loc=loc, scale="sigma0"),
+            "beta0": beta0 or el.prior(dist.Normal, loc=loc, scale="sigma0"),
             "sigma": el.prior(dist.HalfNormal, scale="sigma1"),
         }
-        network = None
         initializer = el.initializer(
             "random",
             distribution=el.initializers.uniform(radius=1.0, mean=0.0),
@@ -220,6 +219,46 @@ def test_save_keeps_an_existing_file_without_overwrite(parametric, tmp_path):
 def test_load_rejects_a_skeleton_with_other_hyperparameters(parametric, tmp_path):
     with pytest.raises(ValueError, match="mu0"):
         save_and_load(parametric, build(loc="m0"), tmp_path)
+
+
+def test_load_rejects_a_skeleton_with_another_family(parametric, tmp_path):
+    """The weight names are the same: the family must be checked"""
+    student = el.prior(dist.StudentT, df=3.0, loc="mu0", scale="sigma0")
+
+    with pytest.raises(ValueError, match="beta0"):
+        save_and_load(parametric, build(beta0=student), tmp_path)
+
+
+PRIOR_PAIRS = {
+    "family": (
+        el.prior(dist.Normal, loc="mu0", scale="sigma0"),
+        el.prior(dist.Cauchy, loc="mu0", scale="sigma0"),
+    ),
+    "fixed value": (
+        el.prior(dist.StudentT, df=3.0, loc="mu0", scale="sigma0"),
+        el.prior(dist.StudentT, df=4.0, loc="mu0", scale="sigma0"),
+    ),
+    "hyperparameter bounds": (
+        el.prior(dist.Normal, loc="mu0", scale="sigma0"),
+        el.prior(dist.Normal, loc="mu0", scale=el.hyper("sigma0", lower=1.0)),
+    ),
+}
+
+
+@pytest.mark.parametrize("pair", PRIOR_PAIRS.values(), ids=list(PRIOR_PAIRS))
+def test_load_rejects_a_skeleton_with_another_prior(pair, tmp_path):
+    saved, other = pair
+
+    with pytest.raises(ValueError, match="beta0"):
+        save_and_load(build(beta0=saved), build(beta0=other), tmp_path)
+
+
+def test_load_rejects_a_skeleton_with_another_flow(deep, tmp_path):
+    """Another width keeps the number of weights, but not their shapes"""
+    wider = el.flow(num_layers=2, width=16, depth=1)
+
+    with pytest.raises(ValueError, match="width"):
+        save_and_load(deep, build(deep=True, network=wider), tmp_path)
 
 
 def test_load_rejects_a_skeleton_of_the_other_method(parametric, tmp_path):

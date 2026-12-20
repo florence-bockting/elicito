@@ -11,6 +11,7 @@ import json
 import os
 from typing import Any, Optional
 
+import numpy as np
 import xarray as xr
 
 STORAGE_FORMAT = 3
@@ -19,6 +20,9 @@ STORAGE_FORMAT = 3
 SUFFIX = ".nc"
 
 HDF5_SIGNATURE = b"\x89HDF\r\n\x1a\n"
+
+HYPER_FIELDS = ("name", "lower", "upper", "constraint_name")
+"""Fields of a hyperparameter that give the meaning of its saved weight."""
 
 PLAIN_SETTINGS = ("seeds", "epochs", "B", "num_samples", "kappa")
 """Settings of `Elicit` that are numbers. The file keeps them."""
@@ -73,6 +77,44 @@ def plain(value: Any) -> Any:
     return json.loads(json.dumps(value))
 
 
+def priors(eliobj: Any) -> dict[str, Any]:
+    """
+    Return the priors of one ``eliobj`` as plain values, by parameter name
+
+    The saved weights fit only these priors: the family, the fixed values and
+    the constraints of the hyperparameters give them their meaning.
+
+    Parameters
+    ----------
+    eliobj
+        Instance of the [`Elicit`][elicito.elicit.Elicit] class.
+
+    Returns
+    -------
+    priors :
+        family name, hyperparameters, fixed values and constraint of each
+        parameter
+    """
+    described: dict[str, Any] = plain(
+        {
+            param["name"]: dict(
+                family=getattr(param["family"], "__name__", None),
+                hyperparameters={
+                    arg: {field: spec[field] for field in HYPER_FIELDS}
+                    for arg, spec in (param["hyperparams"] or {}).items()
+                },
+                fixed={
+                    arg: np.asarray(value).tolist()
+                    for arg, value in param["fixed"].items()
+                },
+                constraint=param["constraint_name"],
+            )
+            for param in eliobj.parameters
+        }
+    )
+    return described
+
+
 def describe(eliobj: Any) -> dict[str, Any]:
     """
     Return the facts of one ``eliobj`` that the file keeps besides its results
@@ -85,11 +127,13 @@ def describe(eliobj: Any) -> dict[str, Any]:
     Returns
     -------
     info :
-        method, plain settings, and the panel if one was fitted
+        method, priors, flow, plain settings, and the panel if one was fitted
     """
     info: dict[str, Any] = dict(
         version=importlib.metadata.version("elicito"),
         method=eliobj.trainer["method"],
+        priors=priors(eliobj),
+        network=plain(eliobj.network),
         settings=plain({key: eliobj.settings[key] for key in PLAIN_SETTINGS}),
         fitted=hasattr(eliobj, "results"),
     )

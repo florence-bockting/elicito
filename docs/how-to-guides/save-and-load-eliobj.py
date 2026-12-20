@@ -102,7 +102,8 @@ eliobj.save(file="results/m1")
 #
 # The file and the `eliobj` must match:
 #
-# - other priors or another method raise a `ValueError`;
+# - other priors, another flow, another method or, for a panel of several
+#   experts, another pool raise a `ValueError`;
 # - other number settings give a `UserWarning`. The fit keeps the saved
 #   settings.
 #
