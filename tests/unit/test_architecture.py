@@ -160,44 +160,10 @@ def test_pytensor_translator_does_not_import_elicito():
 
 
 # modules that run on JAX; each step of the migration adds its modules
-JAX_MODULES = [
-    "elicito._checks",
-    "elicito._outputs",
-    "elicito._panel",
-    "elicito._settings",
-    "elicito._storage",
-    "elicito.adapter._pytensor",
-    "elicito.adapter.pymc",
-    "elicito.elicit",
-    "elicito.fit",
-    "elicito.initializers._base",
-    "elicito.initializers._search",
-    "elicito.initializers.cmaes",
-    "elicito.initializers.exact",
-    "elicito.initializers.methods",
-    "elicito.initializers.sampling",
-    "elicito.initializers.spec",
-    "elicito.initializers.warmstart",
-    "elicito.losses",
-    "elicito.models",
-    "elicito.optimizers.cmaes",
-    "elicito.optimizers.search",
-    "elicito.optimizers.sgd",
-    "elicito.parameters._base",
-    "elicito.parameters.deep",
-    "elicito.parameters.flow",
-    "elicito.parameters.methods",
-    "elicito.parameters.parametric",
-    "elicito.parameters.priors",
-    "elicito.plots",
-    "elicito.specs",
-    "elicito.targets",
-    "elicito.utils",
-]
 TENSORFLOW = {"tensorflow", "tensorflow_probability", "tf_keras"}
 
 
-@pytest.mark.parametrize("module", JAX_MODULES)
+@pytest.mark.parametrize("module", sorted(FILES))
 def test_module_does_not_import_tensorflow(module):
     tree = ast.parse(FILES[module].read_text())
     found = set()

@@ -101,7 +101,7 @@ def _infer(family: Any, arg: str, hyp: Hyper) -> Hyper:
 
 class Dtype:
     """
-    Create a tensorflow scalar or array depending on the vtype attribute.
+    Create a JAX scalar or array depending on the vtype attribute.
 
     Attributes
     ----------
@@ -739,8 +739,8 @@ class Expert:
         ground_truth
             True prior distribution(s). *Keys* refer to parameter names and
             *values* to prior distributions implemented as
-            [`tfp.distributions`](https://www.tensorflow.org/probability/api_docs/python/tfp/distributions)
-            object with predetermined hyperparameter values.
+            [NumPyro distributions](https://num.pyro.ai/en/stable/distributions.html)
+            with predetermined hyperparameter values.
             You can specify a prior distribution for each model parameter or
             a joint prior for all model parameters at once or any approach in
             between. Only requirement is that the dimensionality of all priors
