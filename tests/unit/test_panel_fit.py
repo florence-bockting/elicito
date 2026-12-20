@@ -226,6 +226,29 @@ def test_a_loaded_partial_panel_keeps_its_penalty(partial_panel, monkeypatch, tm
     assert loaded.joint.eliobj.trainer["penalty"] is not None
 
 
+def test_load_rejects_an_unpooled_panel_for_a_pooled_eliobj(
+    unpooled_panel, monkeypatch, tmp_path
+):
+    monkeypatch.chdir(tmp_path)
+    unpooled_panel.eliobj.save(file="panel")
+
+    with pytest.raises(ValueError, match="pool=None"):
+        el.load("panel.nc", _eliobj(pool="complete"))
+
+
+def test_a_panel_of_one_loads_into_a_pooled_eliobj(monkeypatch, tmp_path):
+    """The fit ignored the pool of a panel of one expert, so load ignores it"""
+    monkeypatch.chdir(tmp_path)
+    eliobj = _eliobj(pool="complete")
+    with pytest.warns(UserWarning, match="one expert"):
+        eliobj.fit({"expert 1": EXPERTS["expert 1"]})
+    eliobj.save(file="panel")
+
+    loaded = el.load("panel.nc", _eliobj(pool="complete"))
+
+    assert loaded.experts == ["expert 1"]
+
+
 def test_a_fitted_panel_refits_only_with_overwrite():
     eliobj = _eliobj(pool="complete")
     eliobj.update(epochs=2)

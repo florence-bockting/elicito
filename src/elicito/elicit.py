@@ -1147,6 +1147,14 @@ def _load_panel(eliobj: Elicit, data: Any, info: dict[str, Any]) -> Panel:
     """Rebuild the saved panel on the loaded eliobj"""
     names = info["experts"]
     n = len(names)
+    pool = eliobj.settings["pool"]
+    # the fit of a panel of one expert ignores the pool, and so does load
+    if _storage.plain(pool) != info["pool"] and n > 1:
+        msg = (
+            f"The file holds a panel with pool={info['pool']}, but the eliobj has"
+            f" pool={pool}. Build the eliobj with the pool of the saved fit."
+        )
+        raise ValueError(msg)
     if info["pool"] is None:
         fits = {
             name: Fit(
@@ -1160,13 +1168,6 @@ def _load_panel(eliobj: Elicit, data: Any, info: dict[str, Any]) -> Panel:
         eliobj.panel = Panel(names, None, eliobj.parameters, fits=fits, eliobj=eliobj)
         return eliobj.panel
 
-    pool = eliobj.settings["pool"]
-    if _storage.plain(pool) != info["pool"]:
-        msg = (
-            f"The file holds a panel with pool={info['pool']}, but the eliobj has"
-            f" pool={pool}. Build the eliobj with the pool of the saved fit."
-        )
-        raise ValueError(msg)
     joint = type(eliobj)(**eliobj._joint_inputs(n))
     tau = info["tau"]
     if pool != _settings.COMPLETE:
