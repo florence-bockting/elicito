@@ -145,7 +145,8 @@ def _package(module: str) -> str:
 # - `_settings`: the translation of the flat settings of `Elicit` into the
 #   internal dictionaries.
 # - `_panel`: the expansion of the setup of one expert into a panel.
-# - `_storage`: saving an eliobj to a file, and reading it back.
+# - `_storage`: saving the data of an eliobj to a netCDF file, and reading it
+#   back.
 # - `_checks`: the checks of the user input to `Elicit`.
 # - `_outputs`: the `xr.DataTree` in `eliobj.results`.
 # - `_progress`: the progress table during training and initialization.
