@@ -185,6 +185,17 @@ def test_multivariate_rv_matches_pytensor(build):
     np.testing.assert_allclose(np.cov(value.T), np.cov(expected.T), atol=0.1)
 
 
+def test_a_random_index_picks_from_a_constant_under_vmap():
+    """A constant indexed by an RV: NumPy cannot take the traced index"""
+    k = pt.random.categorical(np.array([0.2, 0.3, 0.5]))
+    run = translate([pt.constant(np.array([1.0, 2.0, 3.0]))[k]], [])
+    keys = jax.random.split(KEY, 1_000)
+
+    values = jax.jit(jax.vmap(lambda key: run([], key)[0]))(keys)
+
+    assert set(np.unique(values)) == {1.0, 2.0, 3.0}
+
+
 def test_constant_subgraph_needs_no_rule():
     """Cos has no rule, but its input is a constant"""
     x = pt.vector("x")

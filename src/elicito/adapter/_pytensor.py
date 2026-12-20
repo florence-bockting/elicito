@@ -131,7 +131,8 @@ def _index(op: Any, idx: tuple[Any, ...]) -> tuple[Any, ...]:
 
 def _subtensor(op: Any, x: Any, *idx: Any) -> Any:
     """Index x as (Advanced)Subtensor does, with NumPy semantics"""
-    return x[_index(op, idx)]
+    # a NumPy array cannot take a traced index: convert x if an index is traced
+    return _xp([x, *idx]).asarray(x)[_index(op, idx)]
 
 
 def _inc_subtensor(op: Any, x: Any, y: Any, *idx: Any) -> Any:
