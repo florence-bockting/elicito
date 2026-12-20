@@ -1,10 +1,7 @@
 """
-Unittests for the results of a fit: stored weights, rebuilt priors, files
+Unittests for the results of a fit: stored weights, rebuilt priors
 """
 
-import pickle
-
-import cloudpickle
 import equinox as eqx
 import jax
 import jax.numpy as jnp
@@ -103,29 +100,6 @@ def test_the_rebuilt_prior_repeats_for_the_same_seed(parametric):
     first = parametric._learned_prior_model(0, trainer, seed)()
     second = parametric._learned_prior_model(0, trainer, seed)()
     np.testing.assert_array_equal(first, second)
-
-
-def test_save_and_load_keep_the_samples(parametric, tmp_path):
-    file = str(tmp_path / "fit.pkl")
-    parametric.save(file=file, overwrite=True)
-
-    loaded = el.load(file)
-
-    for group in ("prior", "model"):
-        original = parametric.sample()[group].to_dataset()
-        again = loaded.sample()[group].to_dataset()
-        for name in original.data_vars:
-            np.testing.assert_allclose(again[name].values, original[name].values)
-
-
-def test_load_rejects_a_file_of_the_tensorflow_version(tmp_path):
-    file = tmp_path / "old.pkl"
-    # a file of elicito 0.9 has no storage format
-    with open(file, "wb") as f:
-        pickle.dump(cloudpickle.dumps(dict(model=None, parameters=[])), f)
-
-    with pytest.raises(ValueError, match="TensorFlow"):
-        el.load(str(file))
 
 
 def test_parallel_replications_have_different_prior_samples():

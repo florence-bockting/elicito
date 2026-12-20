@@ -696,23 +696,34 @@ class Elicit:
 
         return _outputs.create_sample_tree(simulated, self.parameters)
 
-    def _learned_prior_model(
-        self, replication: int, trainer: dict[str, Any], seed: int
-    ) -> Any:
-        """Rebuild the prior model of one replication with its learned weights"""
-        weights = self.results["learned_weights"].to_dataset()
-
+    def _prior_model(self, trainer: Any, seed: int) -> Any:
+        """Build the prior model; its weights are placeholders"""
         # the build step reads an initial value for every hyperparameter.
-        # The learned values overwrite them below, so any number does.
-        prior_model = parameters.priors.Priors(
+        # The caller overwrites them, so any number does.
+        return parameters.priors.Priors(
             ground_truth=False,
             init_matrix_slice=defaultdict(lambda: jnp.array(0.0)),
-            trainer=trainer,  # type: ignore [arg-type]
+            trainer=trainer,
             parameters=self.parameters,
             network=self.network,
             expert=self._answers(),
             seed=seed,
         )
+
+    def _weight_names(self) -> list[str]:
+        """Return the names of the learned weights in the results"""
+        prior_model = self._prior_model(self.trainer, self.trainer["seed"])
+        params, _ = eqx.partition(prior_model.init_priors, eqx.is_inexact_array)
+        if self.trainer["method"] == "parametric_prior":
+            return list(params)
+        return [f"weight_{j}" for j in range(len(jax.tree_util.tree_leaves(params)))]
+
+    def _learned_prior_model(
+        self, replication: int, trainer: dict[str, Any], seed: int
+    ) -> Any:
+        """Rebuild the prior model of one replication with its learned weights"""
+        weights = self.results["learned_weights"].to_dataset()
+        prior_model = self._prior_model(trainer, seed)
         params, static = eqx.partition(prior_model.init_priors, eqx.is_inexact_array)
         leaves, treedef = jax.tree_util.tree_flatten(params)
         if len(leaves) != len(weights.data_vars):
@@ -794,19 +805,21 @@ class Elicit:
         """
         Save the eliobj on disk, with its results if it was fitted
 
-        A fitted panel of experts is saved too.
-        [`load`][elicito.elicit.load] reads the file again.
+        The file is a netCDF file. It holds the data: the results, a fitted
+        panel of experts, and the number settings. It holds no code: build
+        the eliobj again from code, and pass it to
+        [`load`][elicito.elicit.load] to read the file.
 
         Parameters
         ----------
         name
             file name of the eliobj. The file is
-            ``./results/{method}/{name}_{seed}.pkl``, with 'method'
+            ``./results/{method}/{name}_{seed}.nc``, with 'method'
             ``parametric_prior`` or ``deep_prior``, and 'seed' the first of
             the ``seeds`` of [`Elicit`][elicito.elicit.Elicit].
 
         file
-            path of the file, with or without ``.pkl``. If you give
+            path of the file, with or without ``.nc``. If you give
             ``file``, ``name`` must be ``None``.
 
         overwrite
@@ -921,6 +934,28 @@ class Elicit:
         fit: Fit = eliobj.fit(answers)
         return fit
 
+    def _joint_inputs(self, n: int) -> dict[str, Any]:
+        """Return the arguments of the expanded setup of a pooled panel"""
+        pool = self.settings["pool"]
+        partial = pool != _settings.COMPLETE
+        correlations = [
+            t["output"]
+            for t in self.targets
+            if t["query"]["name"] == "pearson_correlation"
+        ]
+        inputs = {
+            **self._inputs(),
+            "pool": None,
+            "model": _panel.Model(self.model, n, not partial, correlations),
+            "targets": _panel.targets(self.targets, n),
+        }
+        if partial:
+            inputs["parameters"] = {
+                param["name"]: param
+                for param in _panel.parameters(self.parameters, n, pool["over"])
+            }
+        return inputs
+
     def _fit_panel(self, experts: dict[str, dict[str, Any]]) -> Panel:
         """Fit a panel of experts, as the pool says"""
         names = list(experts)
@@ -942,22 +977,7 @@ class Elicit:
         n = len(names)
         partial = pool != _settings.COMPLETE
         answers = _panel.answers([self._statistics(experts[name]) for name in names])
-        correlations = [
-            t["output"]
-            for t in self.targets
-            if t["query"]["name"] == "pearson_correlation"
-        ]
-        inputs = {
-            **self._inputs(),
-            "pool": None,
-            "model": _panel.Model(self.model, n, not partial, correlations),
-            "targets": _panel.targets(self.targets, n),
-        }
-        if partial:
-            inputs["parameters"] = {
-                param["name"]: param
-                for param in _panel.parameters(self.parameters, n, pool["over"])
-            }
+        inputs = self._joint_inputs(n)
         if not partial:
             joint = self._fit_joint(inputs, answers, None)
             return Panel(names, pool, self.parameters, joint=joint, eliobj=self)
@@ -1091,31 +1111,94 @@ class Elicit:
         return tuple((results, history))
 
 
-def _restore(stored: dict[str, Any]) -> Elicit:
-    """Build an eliobj again from what [`record`][elicito._storage.record] stored"""
-    # the stored parameters are the named list; Elicit takes the dict
-    eliobj = Elicit(
-        model=stored["model"],
-        parameters={param["name"]: param for param in stored["parameters"]},
-        targets=stored["targets"],
-        **stored["settings"],
-    )
-    eliobj.expert = stored["expert"]
-    if stored.get("penalty") is not None:
-        eliobj.trainer["penalty"] = stored["penalty"]
-    if "results" in stored:
-        eliobj.results = stored["results"]
+def _answers_of(results: Any) -> ExpertDict:
+    """Return the answers that a fit used, from its results"""
+    oracle = "oracle" in results.children
+    stats = results["oracle" if oracle else "expert"].to_dataset()
+    # an oracle group also holds the prior samples of the ground truth
+    names = [name for name in stats.data_vars if not (oracle and name == "prior")]
+    # the answers of replication 0; the batch axis of one expert stays
+    data: dict[str, Any] = {
+        name: jnp.asarray(stats[name].isel(replication=0).values, jnp.float32)
+        for name in names
+    }
+    return dict(data=data)
+
+
+def _attach(eliobj: Elicit, results: Any) -> Elicit:
+    """Give an eliobj the saved results of its fit, if they fit its priors"""
+    results = results.copy()
+    results.name = "results"
+    eliobj.expert = _answers_of(results)
+    expected = eliobj._weight_names()
+    stored = list(results["learned_weights"].data_vars)
+    if set(expected) != set(stored):
+        msg = (
+            "The saved results do not fit the eliobj. The priors of the eliobj"
+            f" have the weights {sorted(expected)}, the file has {sorted(stored)}."
+            " Build the eliobj with the priors of the saved fit."
+        )
+        raise ValueError(msg)
+    eliobj.results = results
     return eliobj
 
 
-def load(file: str) -> "Elicit | Fit | Panel":
+def _load_panel(eliobj: Elicit, data: Any, info: dict[str, Any]) -> Panel:
+    """Rebuild the saved panel on the loaded eliobj"""
+    names = info["experts"]
+    n = len(names)
+    if info["pool"] is None:
+        fits = {
+            name: Fit(
+                _attach(
+                    type(eliobj)(**{**eliobj._inputs(), "pool": None}),
+                    data[f"fits/{i}"],
+                )
+            )
+            for i, name in enumerate(names)
+        }
+        eliobj.panel = Panel(names, None, eliobj.parameters, fits=fits, eliobj=eliobj)
+        return eliobj.panel
+
+    pool = eliobj.settings["pool"]
+    if _storage.plain(pool) != info["pool"]:
+        msg = (
+            f"The file holds a panel with pool={info['pool']}, but the eliobj has"
+            f" pool={pool}. Build the eliobj with the pool of the saved fit."
+        )
+        raise ValueError(msg)
+    joint = type(eliobj)(**eliobj._joint_inputs(n))
+    tau = info["tau"]
+    if pool != _settings.COMPLETE:
+        # the penalty is code: rebuild it from the saved spread of the offsets
+        joint.trainer["penalty"] = _ridge(pool["over"], tau, n)
+    eliobj.panel = Panel(
+        names,
+        pool,
+        eliobj.parameters,
+        joint=Fit(_attach(joint, data["joint"])),
+        tau=tau,
+        eliobj=eliobj,
+    )
+    return eliobj.panel
+
+
+def load(file: str, eliobj: Elicit) -> "Elicit | Fit | Panel":
     """
     Load a saved ``eliobj``
+
+    The file holds the data of the fit, not the code. Build the ``eliobj``
+    again, with the same model, targets and priors, and pass it. ``load``
+    returns a copy with the saved results; ``eliobj`` stays unfitted.
 
     Parameters
     ----------
     file
-        path where the ``eliobj`` is saved.
+        path of the file that [`save`][elicito.elicit.Elicit.save] wrote.
+
+    eliobj
+        the [`Elicit`][elicito.elicit.Elicit] object of the saved fit,
+        built from code.
 
     Returns
     -------
@@ -1124,28 +1207,49 @@ def load(file: str) -> "Elicit | Fit | Panel":
         ``Panel`` if it was fitted to a panel of experts, else the
         [`Elicit`][elicito.elicit.Elicit] object.
 
+    Raises
+    ------
+    ValueError
+        The file is not a netCDF file of elicito 0.10 or newer, or the saved
+        results do not fit the priors, the method or the pool of ``eliobj``.
+
+    Warns
+    -----
+    UserWarning
+        The seeds, epochs, ``B``, ``num_samples`` or ``kappa`` of ``eliobj``
+        differ from the saved ones. The loaded ``eliobj`` takes the saved
+        values.
+
     Examples
     --------
-    >>> fit = el.load("res/toymodel.pkl")  # doctest: +SKIP
+    >>> fit = el.load("res/toymodel.nc", eliobj)  # doctest: +SKIP
     """
-    storage = _storage.read_storage(file)
-    eliobj = _restore(storage)
-    if "panel" in storage:
-        stored = storage["panel"]
-        fits = stored["fits"]
-        joint = stored["joint"]
-        eliobj.panel = Panel(
-            stored["experts"],
-            stored["pool"],
-            eliobj.parameters,
-            fits=None
-            if fits is None
-            else {name: Fit(_restore(fit)) for name, fit in fits.items()},
-            joint=None if joint is None else Fit(_restore(joint)),
-            tau=stored["tau"],
-            eliobj=eliobj,
+    data, info = _storage.read(file)
+    method = eliobj.trainer["method"]
+    if info["method"] != method:
+        msg = (
+            f"The file holds a fit with the {info['method']} method, but the"
+            f" eliobj uses the {method} method. Build the eliobj with the priors"
+            " of the saved fit."
         )
-        return eliobj.panel
-    if hasattr(eliobj, "results"):
-        return Fit(eliobj)
-    return eliobj
+        raise ValueError(msg)
+
+    saved = {**info["settings"], "seeds": tuple(info["settings"]["seeds"])}
+    differ = [
+        key
+        for key in saved
+        if _storage.plain(eliobj.settings[key]) != _storage.plain(saved[key])
+    ]
+    if differ:
+        warnings.warn(
+            f"The settings {', '.join(differ)} of the eliobj differ from the saved"
+            " ones. The loaded eliobj takes the saved values.",
+            UserWarning,
+            stacklevel=2,
+        )
+    loaded = type(eliobj)(**{**eliobj._inputs(), **saved})
+    if "panel" in info:
+        return _load_panel(loaded, data, info["panel"])
+    if info["fitted"]:
+        return Fit(_attach(loaded, data))
+    return loaded

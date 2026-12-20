@@ -193,13 +193,20 @@ def test_the_panel_prints_a_row_for_the_panel_and_each_expert(partial_panel):
         assert row in text
 
 
-@pytest.mark.parametrize("name", ["partial_panel", "complete_panel", "unpooled_panel"])
+POOLS = {
+    "partial_panel": el.partial(over=["mu0"], tau=1.0),
+    "complete_panel": "complete",
+    "unpooled_panel": None,
+}
+
+
+@pytest.mark.parametrize("name", list(POOLS))
 def test_a_saved_panel_loads_with_the_same_values(request, monkeypatch, tmp_path, name):
     panel = request.getfixturevalue(name)
     monkeypatch.chdir(tmp_path)
     panel.eliobj.save(file="panel")
 
-    loaded = el.load("panel.pkl")
+    loaded = el.load("panel.nc", _eliobj(pool=POOLS[name]))
 
     assert isinstance(loaded, Panel)
     assert loaded.eliobj is not None
@@ -214,7 +221,7 @@ def test_a_loaded_partial_panel_keeps_its_penalty(partial_panel, monkeypatch, tm
     monkeypatch.chdir(tmp_path)
     partial_panel.eliobj.save(file="panel")
 
-    loaded = el.load("panel.pkl")
+    loaded = el.load("panel.nc", _eliobj(pool=POOLS["partial_panel"]))
 
     assert loaded.joint.eliobj.trainer["penalty"] is not None
 

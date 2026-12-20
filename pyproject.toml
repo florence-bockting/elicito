@@ -10,6 +10,8 @@ requires-python = ">=3.12, <3.14"
 dependencies = [
     "cma >= 3.4.0",
     "equinox >= 0.13.8",
+    "h5netcdf >= 1.6",
+    "h5py >= 3.12",
     "jax >= 0.12.1",
     "joblib >= 1.4.2",
     "numpy >= 1.24",
