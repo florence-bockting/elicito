@@ -110,7 +110,7 @@ def _package(module: str) -> str:
 # **Entry points for the user**
 #
 # - `specs`: the constructors of the user specification, such as
-#   `el.parameter`, `el.hyper`, `el.quantiles`, `el.correlation`,
+#   `el.prior`, `el.hyper`, `el.flow`, `el.quantiles`, `el.correlation`,
 #   `el.identity`, `el.custom`, `el.partial` and `el.expert`.
 # - `elicit`: the `Elicit` class. It checks the input, and it has the
 #   methods `fit`, `sample`, `save` and `load`.
@@ -122,7 +122,7 @@ def _package(module: str) -> str:
 #
 # - `parameters/`: the priors of the model parameters.
 #   `parametric` learns independent parametric priors.
-#   `deep` learns a joint prior with a normalizing flow from `networks`.
+#   `deep` learns a joint prior with the normalizing flow in `flow`.
 #   `priors` builds the trainable prior model.
 # - `initializers/`: the start values of the hyperparameters.
 #   The methods are `exact`, `sampling` (random, lhs, sobol), `warmstart`
@@ -275,7 +275,7 @@ ax.add_patch(Circle(lam, 0.5, facecolor=RED, edgecolor="black"))
 ax.text(*lam, r"$\lambda$", ha="center", va="center", fontsize=30, color="w")
 ax.text(lam[0], 8.75, "hyperparameter", ha="center", fontsize=15, color=RED)
 ax.text(lam[0], 9.25, "parameters.priors.Priors", ha="center", **CODE)
-ax.text(lam[0], 9.7, "el.parameter, el.hyper, el.networks.NF", ha="center", **SPEC)
+ax.text(lam[0], 9.7, "el.prior, el.hyper, el.flow", ha="center", **SPEC)
 
 arrow(ax, (col[0] + W, lam[1]), (lam[0] - 0.5, lam[1]))
 arrow(ax, (lam[0] + 0.5, lam[1]), (col[2], lam[1]))

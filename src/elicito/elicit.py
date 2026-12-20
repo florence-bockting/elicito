@@ -123,7 +123,8 @@ def _dry_run(  # noqa: PLR0913
     Parameters
     ----------
     model
-        Generative model: a callable that takes the prior samples.
+        Generative model: a callable that takes one draw of the parameters
+        and a key.
 
     parameters
         Named parameters from [`prior`][elicito.specs.prior].

@@ -8,7 +8,7 @@ Bayesian model that accurately reflect the expectations of a domain expert.
 With its modular framework `elicito` supports
 
 + a wide range of generative models (statistical model describing the data-generating process),
-  written in TensorFlow or in PyMC,
+  written in JAX with NumPyro, or in PyMC,
 + different types of expert knowledge (which information is extracted from the domain expert?)
 + various types of elicitation techniques (how the information is extracted from the domain expert)
 + loss functions (criterion used to match expert knowledge with simulated model quantities)

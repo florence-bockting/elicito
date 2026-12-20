@@ -19,11 +19,7 @@
 # It works before and after the fit.
 
 # %% tags=["hide"]
-import os
 import shutil
-
-os.environ["TF_ENABLE_ONEDNN_OPTS"] = "0"
-os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
 
 # remove the files of an earlier run
 shutil.rmtree("results", ignore_errors=True)
@@ -34,11 +30,9 @@ shutil.rmtree("results", ignore_errors=True)
 # %%
 from typing import Any
 
-import tensorflow_probability as tfp
+import numpyro.distributions as dist
 
 import elicito as el
-
-tfd = tfp.distributions
 
 # %% [markdown]
 # ## Set up the eliobj
@@ -51,31 +45,28 @@ tfd = tfp.distributions
 class Model:
     """Normal outcome with an unknown mean"""
 
-    def __call__(self, prior_samples: Any) -> dict[str, Any]:
+    def __call__(self, mu: Any, *, key: Any) -> dict[str, Any]:
         """
         Simulate the outcome
 
         Parameters
         ----------
-        prior_samples
-            samples from the prior distributions
+        mu
+            one draw of the mean
+
+        key
+            JAX random key of this draw
 
         Returns
         -------
         :
             dictionary with the model outputs
         """
-        ypred = tfd.Normal(loc=prior_samples[:, :, 0], scale=1.0).sample()
+        ypred = dist.Normal(loc=mu, scale=1.0).sample(key)
         return dict(ypred=ypred)
 
 
-parameters = [
-    el.parameter(
-        name="mu",
-        family=tfd.Normal,
-        hyperparams=dict(loc=el.hyper("mu0"), scale=el.hyper("sigma0", lower=0)),
-    )
-]
+parameters = {"mu": el.prior(dist.Normal, loc="mu0", scale="sigma0")}
 targets = [el.quantiles("ypred", probs=(0.25, 0.50, 0.75))]
 expert = {"ypred": [6.5, 8.0, 9.5]}
 
@@ -100,6 +91,9 @@ eliobj.save(file="results/m1")
 #
 # `el.load` returns the saved `eliobj`.
 # An unfitted `eliobj` needs the answers of the expert to fit.
+#
+# > **Note:** A file of elicito 0.9 or older does not load.
+# > `el.load` raises a `ValueError`. Set up the `eliobj` again and fit it.
 
 # %%
 eliobj_m1 = el.load("results/m1.pkl")

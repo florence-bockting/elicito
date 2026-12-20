@@ -21,12 +21,6 @@
 # If you use a gradient optimizer, such as Adam, the model needs a smooth
 # version of the samples.
 
-# %% tags=["hide"]
-import os
-
-os.environ["TF_ENABLE_ONEDNN_OPTS"] = "0"
-os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
-
 # %% [markdown]
 # ## Imports
 
@@ -34,13 +28,13 @@ os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
 from functools import partial
 from typing import Any
 
+import jax
+import jax.numpy as jnp
 import numpy as np
-import tensorflow as tf
-import tensorflow_probability as tfp
+import numpyro.distributions as dist
+import optax
 
 import elicito as el
-
-tfd = tfp.distributions
 
 # %% [markdown]
 # ## The model
@@ -66,20 +60,23 @@ tfd = tfp.distributions
 class Model:
     """Logistic regression with a Binomial likelihood"""
 
-    def __call__(
+    def __call__(  # noqa: PLR0913
         self,
-        prior_samples: Any,
+        beta0: Any,
+        beta1: Any,
         design_matrix: Any,
         total_count: int,
         temp: float | None = None,
+        *,
+        key: Any,
     ) -> dict[str, Any]:
         """
         Simulate the outcome at the design points
 
         Parameters
         ----------
-        prior_samples
-            samples from the prior distributions
+        beta0, beta1
+            one draw of the regression coefficients
 
         design_matrix
             values of the predictor
@@ -90,39 +87,35 @@ class Model:
         temp
             temperature of the Gumbel-softmax trick; ``None`` samples directly
 
+        key
+            JAX random key of this draw
+
         Returns
         -------
         :
             dictionary with the model outputs
         """
-        # linear predictor, shape (B, num_samples, number of design points)
-        epred = prior_samples[:, :, :1] + prior_samples[:, :, 1:2] * design_matrix
-        probs = tf.math.sigmoid(epred)
+        # linear predictor, one value for each design point
+        epred = beta0 + beta1 * design_matrix
+        likelihood = dist.Binomial(total_count=total_count, probs=jax.nn.sigmoid(epred))
         if temp is None:
-            ypred = tfd.Binomial(total_count=total_count, probs=probs).sample()
+            ypred = likelihood.sample(key).astype(jnp.float32)
         else:
-            likelihood = tfd.Binomial(total_count=total_count, probs=probs[..., None])
-            ypred = el.utils.gumbel_softmax_trick(likelihood, total_count, temp)
-        return dict(y_X0=ypred[:, :, 0], y_X1=ypred[:, :, 1], y_X2=ypred[:, :, 2])
+            ypred = el.utils.gumbel_softmax_trick(
+                likelihood, total_count, key=key, temp=temp
+            )
+        return dict(y_X0=ypred[0], y_X1=ypred[1], y_X2=ypred[2])
 
 
 # %%
-X = tf.cast(np.arange(200), tf.float32)
-X = (X - tf.reduce_mean(X)) / tf.math.reduce_std(X)
-design_matrix = tfp.stats.percentile(X, [25, 50, 75])
+X = np.arange(200, dtype=np.float32)
+X = (X - X.mean()) / X.std()
+design_matrix = jnp.asarray(np.percentile(X, [25, 50, 75]), dtype=jnp.float32)
 
-parameters = [
-    el.parameter(
-        name="beta0",
-        family=tfd.Normal,
-        hyperparams=dict(loc=el.hyper("mu0"), scale=el.hyper("sigma0", lower=0)),
-    ),
-    el.parameter(
-        name="beta1",
-        family=tfd.Normal,
-        hyperparams=dict(loc=el.hyper("mu1"), scale=el.hyper("sigma1", lower=0)),
-    ),
-]
+parameters = {
+    "beta0": el.prior(dist.Normal, loc="mu0", scale="sigma0"),
+    "beta1": el.prior(dist.Normal, loc="mu1", scale="sigma1"),
+}
 targets = [
     el.quantiles(f"y_X{i}", probs=(0.05, 0.25, 0.50, 0.75, 0.95)) for i in range(3)
 ]
@@ -135,8 +128,8 @@ targets = [
 # %%
 expert = el.expert.simulator(
     ground_truth={
-        "beta0": tfd.Normal(loc=0.1, scale=0.4),
-        "beta1": tfd.Normal(loc=0.2, scale=0.2),
+        "beta0": dist.Normal(loc=0.1, scale=0.4),
+        "beta1": dist.Normal(loc=0.2, scale=0.2),
     },
     num_samples=10_000,
 )
@@ -178,7 +171,7 @@ eliobj_adam = el.Elicit(
     model_smooth,
     targets,
     parameters,
-    optimizer=tf.keras.optimizers.Adam(learning_rate=0.05, clipnorm=1.0),
+    optimizer=optax.chain(optax.clip_by_global_norm(1.0), optax.adam(0.05)),
     initializer=el.initializer(
         method="sobol",
         iterations=32,

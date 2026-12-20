@@ -33,16 +33,6 @@
 # 5. Learn the weights of the flow with gradient descent.
 # 6. Check the result with the diagnostic plots.
 
-# %% tags=["hide"]
-import os
-
-os.environ["TF_ENABLE_ONEDNN_OPTS"] = "0"
-os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
-
-import tensorflow as tf
-
-tf.constant(0.0)
-
 # %% [markdown]
 # ## Imports
 
@@ -50,13 +40,12 @@ tf.constant(0.0)
 from functools import partial
 from typing import Any
 
+import jax.numpy as jnp
 import numpy as np
-import tensorflow as tf
-import tensorflow_probability as tfp
+import numpyro.distributions as dist
+import optax
 
 import elicito as el
-
-tfd = tfp.distributions
 
 # %% [markdown]
 # ## The model
@@ -100,11 +89,11 @@ def X_design(N: int, quantiles: list[float]) -> Any:
     :
         design matrix with one row per percentile
     """
-    X = tf.cast(np.arange(N), tf.float32)
-    X_scaled = X / tf.math.reduce_std(X)
-    X_sel = tfp.stats.percentile(X_scaled, quantiles)
-    design = tf.stack([tf.ones(X_sel.shape), X_sel], -1)
-    return design
+    X = np.arange(N, dtype=np.float32)
+    X_scaled = X / X.std()
+    X_sel = np.percentile(X_scaled, quantiles)
+    design = np.stack([np.ones(X_sel.shape), X_sel], -1)
+    return jnp.asarray(design, dtype=jnp.float32)
 
 
 X_design(N=30, quantiles=[25, 50, 75])
@@ -112,14 +101,14 @@ X_design(N=30, quantiles=[25, 50, 75])
 # %% [markdown]
 # ### Generative model
 #
-# The generative model is a class with a `__call__` method. It receives the
-# prior samples and the design matrix. It returns a dictionary with every
-# quantity that a target can use.
-# Bind every argument other than `prior_samples` with `functools.partial`.
+# The generative model is a class with a `__call__` method. It receives one
+# draw of the parameters, by name, and a JAX random `key`. It returns a
+# dictionary with every quantity that a target can use.
+# Bind every other argument, such as the design matrix, with
+# `functools.partial`.
 #
-# The prior samples have the shape `(B, num_samples, number of parameters)`.
-# The last column is $\sigma$. The other columns are the regression
-# coefficients.
+# `elicito` runs the model for every draw with `jax.vmap`. Write the model
+# for one draw: each parameter is a scalar.
 
 
 # %%
@@ -128,17 +117,22 @@ class ToyModel:
     Generative model of the linear regression
     """
 
-    def __call__(self, prior_samples: Any, design_matrix: Any) -> dict[str, Any]:
+    def __call__(  # noqa: PLR0913
+        self, beta0: Any, beta1: Any, sigma: Any, design_matrix: Any, *, key: Any
+    ) -> dict[str, Any]:
         """
         Compute the target quantities from the generative model
 
         Parameters
         ----------
-        prior_samples
-            prior samples
+        beta0, beta1, sigma
+            one draw of the model parameters
 
         design_matrix
             design matrix
+
+        key
+            JAX random key of this draw
 
         Returns
         -------
@@ -146,17 +140,13 @@ class ToyModel:
             dictionary with the target quantities
         """
         # linear predictor
-        epred = tf.matmul(prior_samples[:, :, :-1], design_matrix, transpose_b=True)
+        epred = design_matrix @ jnp.stack([beta0, beta1])
 
-        # data-generating model
-        likelihood = tfd.Normal(
-            loc=epred, scale=tf.expand_dims(prior_samples[:, :, -1], -1)
-        )
         # prior predictive distribution
-        ypred = likelihood.sample()
+        ypred = dist.Normal(epred, sigma).sample(key)
 
         # outcome at the three selected predictor values
-        y_X0, y_X1, y_X2 = (ypred[:, :, 0], ypred[:, :, 1], ypred[:, :, 2])
+        y_X0, y_X1, y_X2 = ypred[0], ypred[1], ypred[2]
 
         return dict(y_X0=y_X0, y_X1=y_X1, y_X2=y_X2, ypred=ypred, epred=epred)
 
@@ -176,14 +166,15 @@ model = partial(ToyModel(), design_matrix=X_design(N=30, quantiles=[25, 50, 75])
 # | slope $\beta_1$ | none |
 # | noise $\sigma$ | $\sigma > 0$ |
 #
-# `lower=0` constrains $\sigma$ to positive values.
+# `el.prior()` without a family declares a parameter of the joint prior.
+# `lower=0.0` constrains $\sigma$ to positive values.
 
 # %%
-parameters = [
-    el.parameter(name="beta0"),
-    el.parameter(name="beta1"),
-    el.parameter(name="sigma", lower=0),
-]
+parameters = {
+    "beta0": el.prior(),
+    "beta1": el.prior(),
+    "sigma": el.prior(lower=0.0),
+}
 
 
 # %% [markdown]
@@ -199,8 +190,8 @@ parameters = [
 # | model parameters | correlation | L2 loss | 0.1 |
 #
 # The model does not return $R^2$. The function `custom_r2` computes it from
-# the model output. `elicito` matches its arguments to the keys of the model
-# output by name.
+# the model output of one draw. `elicito` matches its arguments to the keys
+# of the model output by name.
 #
 # The expert assumes that the model parameters are independent. The
 # correlation target therefore pulls each correlation to zero.
@@ -209,12 +200,12 @@ parameters = [
 # %%
 def custom_r2(ypred: Any, epred: Any) -> Any:
     """Compute the coefficient of determination"""
-    var_epred = tf.math.reduce_variance(epred, -1)
+    var_epred = jnp.var(epred)
     # variance of the difference between ypred and epred
-    var_diff = tf.math.reduce_variance(tf.subtract(ypred, epred), -1)
+    var_diff = jnp.var(ypred - epred)
     var_total = var_epred + var_diff
     # variance of the linear predictor divided by the total variance
-    return tf.divide(var_epred, var_total)
+    return var_epred / var_total
 
 
 PROBS = (0.05, 0.25, 0.50, 0.75, 0.95)
@@ -236,9 +227,9 @@ targets = [
 
 # %%
 ground_truth = {
-    "beta0": tfd.Normal(loc=5, scale=1),
-    "beta1": tfd.Normal(loc=2, scale=1),
-    "sigma": tfd.HalfNormal(scale=7.0),
+    "beta0": dist.Normal(loc=5.0, scale=1.0),
+    "beta1": dist.Normal(loc=2.0, scale=1.0),
+    "sigma": dist.HalfNormal(scale=7.0),
 }
 
 expert = el.expert.simulator(ground_truth=ground_truth, num_samples=10_000)
@@ -248,28 +239,11 @@ expert = el.expert.simulator(ground_truth=ground_truth, num_samples=10_000)
 #
 # The normalizing flow transforms samples from a standard normal base
 # distribution into samples from the joint prior. It has one output for each
-# model parameter, so `num_params=3`.
+# model parameter. [`el.flow`][elicito.specs.flow] sets its size: three
+# coupling layers, each with two dense layers of 128 units.
 
 # %%
-network = el.networks.NF(
-    inference_network=el.networks.InvertibleNetwork,
-    network_specs=dict(
-        num_params=3,
-        num_coupling_layers=3,
-        coupling_design="affine",
-        coupling_settings={
-            "dropout": False,
-            "dense_args": {
-                "units": 128,
-                "activation": "relu",
-                "kernel_regularizer": None,
-            },
-            "num_dense": 2,
-        },
-        permutation="fixed",
-    ),
-    base_distribution=el.networks.base_normal,
-)
+network = el.flow(num_layers=3, width=128, depth=2)
 
 # %% [markdown]
 # ## Training
@@ -278,7 +252,8 @@ network = el.networks.NF(
 #
 # - `network` makes the prior a deep prior: `elicito` learns a normalizing flow.
 # - The default Adam learning rate is 0.1. The flow needs a smaller one, so
-#   give a `tf.keras` optimizer.
+#   give an [optax](https://optax.readthedocs.io) optimizer. Gradient
+#   clipping keeps one large step from breaking the flow.
 # - `initializer=None`: the flow starts from its own random weights.
 #
 # > **Note:** CMA-ES does not support a deep prior. The flow has too many
@@ -290,7 +265,7 @@ eliobj = el.Elicit(
     targets,
     parameters,
     network=network,
-    optimizer=tf.keras.optimizers.Adam(learning_rate=0.0001, clipnorm=1.0),
+    optimizer=optax.chain(optax.clip_by_global_norm(1.0), optax.adam(0.0001)),
     seeds=(2025,),
     epochs=500,
 )

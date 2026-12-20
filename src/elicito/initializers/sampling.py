@@ -284,7 +284,7 @@ def init_runs(  # noqa: PLR0913
         User-input from [`initializer`][elicito.initializers.spec.initializer].
 
     parameters
-        User-input from [`parameter`][elicito.specs.parameter].
+        User-input from [`prior`][elicito.specs.prior].
 
     trainer
         Training settings of [`Elicit`][elicito.elicit.Elicit].
@@ -294,15 +294,15 @@ def init_runs(  # noqa: PLR0913
         the warm-up epochs of a candidate.
 
     model
-        Generative model: a callable that takes the prior samples.
+        Generative model: a callable that takes one draw of the parameters
+        and a key.
 
     targets
         User-input from a target constructor such as
         [`quantiles`][elicito.specs.quantiles].
 
     network
-        User-input from one of the methods implemented in the
-        [`networks`][elicito.parameters.networks] module.
+        User-input from [`flow`][elicito.specs.flow].
 
     expert
         User-input from [`Expert`][elicito.specs.Expert].
