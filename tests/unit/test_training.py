@@ -2,6 +2,7 @@
 Unittests for the training: gradient descent, CMA-ES and the search helpers
 """
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import numpyro.distributions as dist
@@ -14,6 +15,7 @@ from elicito.losses import spread_penalty
 from elicito.optimizers import cmaes, search
 from elicito.optimizers.sgd import (
     MAX_SKIPPED_STEPS,
+    _apply_or_skip,
     _halve_learning_rate,
     _with_scale,
     sgd_training,
@@ -168,6 +170,38 @@ def test_a_halved_scale_halves_the_update(learning_rate):
     assert first_update(optimizer, state) == pytest.approx(-0.1, rel=1e-5)
     halved = _halve_learning_rate(state)
     assert first_update(optimizer, halved) == pytest.approx(-0.05, rel=1e-5)
+
+
+def one_step(step_ok):
+    """One update of a gradient of 1, kept or skipped inside a compiled call"""
+    optimizer = _with_scale(optax.adam(0.1))
+    values = jnp.array(0.0)
+    state = optimizer.init(values)
+
+    @jax.jit
+    def step(ok, values, state):
+        updates, new_state = optimizer.update(jnp.array(1.0), state, values)
+        new_values = optax.apply_updates(values, updates)
+        return _apply_or_skip(ok, new_values, values, new_state, state)
+
+    return optimizer, step(jnp.array(step_ok), values, state)
+
+
+def test_a_failed_step_keeps_the_values_and_halves_the_scale():
+    optimizer, (values, state) = one_step(False)
+
+    assert float(values) == 0.0
+    # the old state with the scale halved: a fresh first update of -0.05
+    assert first_update(optimizer, state) == pytest.approx(-0.05, rel=1e-5)
+
+
+def test_a_finite_step_applies_the_update():
+    optimizer, (values, state) = one_step(True)
+
+    assert float(values) == pytest.approx(-0.1, rel=1e-5)
+    # the scale is not halved: Adam's second update of the same gradient,
+    # -0.1 up to float32 and Adam's eps
+    assert first_update(optimizer, state) == pytest.approx(-0.1, rel=1e-4)
 
 
 def test_the_same_seed_gives_the_same_loss_history():

@@ -69,6 +69,46 @@ def _halve_learning_rate(opt_state: Any) -> Any:
     return inner, scale._replace(hyperparams=hyperparams)
 
 
+def _apply_or_skip(
+    step_ok: Any, new_values: Any, values: Any, new_state: Any, state: Any
+) -> tuple[Any, Any]:
+    """
+    Keep an update only if its step was finite
+
+    The selection runs inside the compiled step, so the training needs no
+    value from the host to decide. A failed step keeps the values and the
+    state, and halves the scale with `_halve_learning_rate`.
+
+    Parameters
+    ----------
+    step_ok
+        ``True`` if the loss and every gradient of the step are finite.
+
+    new_values
+        Trainable values after the update.
+
+    values
+        Trainable values before the update.
+
+    new_state
+        State of the optimizer after the update.
+
+    state
+        State of the optimizer before the update.
+
+    Returns
+    -------
+    values, state :
+        The values and the state after the update, or, for a failed step,
+        the values and the state before it, with the scale halved.
+    """
+
+    def select(new: Any, old: Any) -> Any:
+        return jax.tree_util.tree_map(lambda a, b: jnp.where(step_ok, a, b), new, old)
+
+    return select(new_values, values), select(new_state, _halve_learning_rate(state))
+
+
 def sgd_training(  # noqa: PLR0913, PLR0915
     expert_elicited_statistics: dict[str, Any],
     prior_model_init: Priors,
@@ -174,20 +214,18 @@ def sgd_training(  # noqa: PLR0913, PLR0915
         return loss, aux
 
     @eqx.filter_jit
-    def train_step(values: Any, state: Any) -> tuple[Any, ...]:
+    def train_step(values: Any, state: Any, n_skipped: Any) -> tuple[Any, ...]:
         (loss, aux), gradients = jax.value_and_grad(loss_fn, has_aux=True)(values)
         step_ok = jnp.isfinite(loss)
         for gradient in jax.tree_util.tree_leaves(gradients):
             step_ok = step_ok & jnp.all(jnp.isfinite(gradient))
         updates, new_state = sgd_optimizer.update(gradients, state, values)
-        return (
-            loss,
-            aux,
-            gradients,
-            step_ok,
-            optax.apply_updates(values, updates),
-            new_state,
+        new_values, new_state = _apply_or_skip(
+            step_ok, optax.apply_updates(values, updates), values, new_state, state
         )
+        # failed steps in a row; a finite step resets the count
+        n_skipped = jnp.where(step_ok, 0, n_skipped + 1)
+        return (loss, aux, gradients, step_ok, new_values, new_state, n_skipped)
 
     total_losses = []
     penalties = []
@@ -205,16 +243,17 @@ def sgd_training(  # noqa: PLR0913, PLR0915
 
     # A single non-finite step must not end the run. The update is skipped and
     # the learning rate is halved, which often lets the run recover. Training
-    # stops only after MAX_SKIPPED_STEPS steps in a row have failed.
-    n_skipped = 0
+    # stops only after MAX_SKIPPED_STEPS steps in a row have failed. The step
+    # decides and counts this itself.
+    n_skipped = jnp.zeros((), dtype=jnp.int32)
     n_skipped_total = 0
 
     for _ in range(trainer["epochs"]):
         # runtime of one epoch
         epoch_time_start = time.time()
 
-        (loss, aux, gradients, step_ok, new_params, new_state) = train_step(
-            params, opt_state
+        (loss, aux, gradients, step_ok, params, opt_state, n_skipped) = train_step(
+            params, opt_state, n_skipped
         )
         (
             penalty,
@@ -227,13 +266,8 @@ def sgd_training(  # noqa: PLR0913, PLR0915
             loss_components_training,
         ) = aux
 
-        if bool(step_ok):
-            n_skipped = 0
-            params, opt_state = new_params, new_state
-        else:
-            n_skipped += 1
+        if not bool(step_ok):
             n_skipped_total += 1
-            opt_state = _halve_learning_rate(opt_state)
 
         time_per_epoch.append(time.time() - epoch_time_start)
         gradients_ep.append(gradients)
@@ -252,7 +286,7 @@ def sgd_training(  # noqa: PLR0913, PLR0915
         bar.update(loss=float(loss), skipped=n_skipped_total)
 
         # the run cannot recover; stop after the epoch has been recorded
-        if n_skipped >= MAX_SKIPPED_STEPS:
+        if int(n_skipped) >= MAX_SKIPPED_STEPS:
             msg = (
                 f"Loss is not finite for {MAX_SKIPPED_STEPS} steps in a row."
                 " Training stops."
