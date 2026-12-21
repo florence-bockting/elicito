@@ -536,18 +536,7 @@ def compile_score(  # noqa: PLR0913
         loss of that point.
 
     """
-    names = hyper_names(parameters)
-    prior_model = Priors(
-        ground_truth=False,
-        init_matrix_slice=dict.fromkeys(names, jnp.array(0.0)),
-        trainer=trainer,
-        parameters=parameters,
-        network=None,
-        expert=expert,
-        seed=seed,
-    )
-    variables = methods.get_method(trainer["method"]).trainable_variables(prior_model)
-    var_names = variable_names(variables)
+    prior_model, var_names = _search_prior(parameters, trainer, expert, seed)
     run = compile_evaluate(
         prior_model, model, targets, expert_elicited_statistics, seed
     )
@@ -569,3 +558,83 @@ def compile_score(  # noqa: PLR0913
         return value
 
     return scorer
+
+
+def compile_batch_score(  # noqa: PLR0913
+    expert_elicited_statistics: dict[str, Any],
+    parameters: list[Parameter],
+    trainer: Trainer,
+    model: Callable[..., Any],
+    targets: list[Target],
+    expert: ExpertDict,
+    seed: int,
+) -> Any:
+    """
+    Build one prior model, and score many points in one call
+
+    The batched form of [`compile_score`][elicito.optimizers.search.compile_score].
+    A search that proposes several points at once, such as CMA-ES, scores
+    them in one call of
+    [`compile_batch_evaluate`][elicito.optimizers.search.compile_batch_evaluate].
+    The scores are those of `compile_score`.
+
+    Parameters
+    ----------
+    expert_elicited_statistics
+        Elicited statistics of the expert.
+
+    parameters
+        List including dictionary with all information about the
+        (hyper-)parameters.
+
+    trainer
+        Specification of trainer settings. Its ``num_samples`` decides how
+        many prior draws the loss uses.
+
+    model
+        Generative model.
+
+    targets
+        Elicitation techniques and target quantities.
+
+    expert
+        Expert specification.
+
+    seed
+        Seed used for the forward simulation.
+
+    Returns
+    -------
+    scores :
+        Callable that takes a list of points, each with one value per
+        hyperparameter name, and returns the loss of each point.
+
+    """
+    prior_model, var_names = _search_prior(parameters, trainer, expert, seed)
+    batch = compile_batch_evaluate(
+        prior_model, model, targets, expert_elicited_statistics, seed
+    )
+
+    def scores(candidates: list[dict[str, Any]]) -> list[float]:
+        values = [{name: c[name] for name in var_names} for c in candidates]
+        return [p["value"] for p in score_candidates(batch, values, len(values))]
+
+    return scores
+
+
+def _search_prior(
+    parameters: list[Parameter], trainer: Trainer, expert: ExpertDict, seed: int
+) -> tuple[Priors, list[str]]:
+    """Build the prior model of a search, and name its trainable values"""
+    names = hyper_names(parameters)
+    prior_model = Priors(
+        ground_truth=False,
+        init_matrix_slice=dict.fromkeys(names, jnp.array(0.0)),
+        trainer=trainer,
+        parameters=parameters,
+        network=None,
+        expert=expert,
+        seed=seed,
+    )
+    variables = methods.get_method(trainer["method"]).trainable_variables(prior_model)
+    return prior_model, variable_names(variables)

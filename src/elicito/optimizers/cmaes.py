@@ -154,7 +154,8 @@ def cma_search(  # noqa: PLR0913
     # can be worse than a point seen before. Keep the best usable point.
     best: dict[str, Any] = {"value": PENALTY, "values": None}
 
-    scorer = search.compile_score(
+    # the candidates of a generation are scored in one call
+    scores = search.compile_batch_score(
         expert_elicited_statistics=expert_elicited_statistics,
         parameters=parameters,
         trainer=search_trainer,  # type: ignore [arg-type]
@@ -164,18 +165,17 @@ def cma_search(  # noqa: PLR0913
         seed=seed,
     )
 
-    def objective(values: Any) -> float:
-        value = float(scorer(dict(zip(names, values))))
-        if value < best["value"]:
-            best["value"] = value
-            best["values"] = np.array(values, dtype=np.float64)
-        return value
-
     strategy = cma.CMAEvolutionStrategy(centre, 1.0 / SIGMA_FRACTION, options)
     used = 0
     while used < max_evals and not strategy.stop():
         candidates = strategy.ask()
-        losses = [objective(candidate) for candidate in candidates]
+        losses = [
+            float(value) for value in scores([dict(zip(names, c)) for c in candidates])
+        ]
+        for candidate, value in zip(candidates, losses):
+            if value < best["value"]:
+                best["value"] = value
+                best["values"] = np.array(candidate, dtype=np.float64)
         used += len(candidates)
         strategy.tell(candidates, losses)
 

@@ -416,8 +416,8 @@ def test_padding_returns_one_score_per_candidate():
     assert padded == pytest.approx(batch_scores(CANDIDATES, 3), rel=1e-6)
 
 
-def test_cma_search_returns_one_finite_value_per_hyperparameter():
-    hyperparams = cmaes.cma_search(
+def run_cma_search(max_evals=12):
+    return cmaes.cma_search(
         expert_elicited_statistics=expert_data(),
         parameters=PARAMETERS,
         trainer=trainer(1),
@@ -425,19 +425,57 @@ def test_cma_search_returns_one_finite_value_per_hyperparameter():
         targets=TARGETS,
         expert=EXPERT,
         distribution=el.initializers.uniform(radius=1.0, mean=0.0),
-        max_evals=12,
+        max_evals=max_evals,
         seed=0,
     )
+
+
+def score_arguments():
+    return dict(
+        expert_elicited_statistics=expert_data(),
+        parameters=PARAMETERS,
+        trainer=trainer(1),
+        model=model,
+        targets=TARGETS,
+        expert=EXPERT,
+        seed=0,
+    )
+
+
+def test_cma_search_returns_one_finite_value_per_hyperparameter():
+    hyperparams = run_cma_search()
     assert list(hyperparams) == search.hyper_names(PARAMETERS)
     assert all(np.isfinite(v) for v in hyperparams.values())
+
+
+def test_the_batch_score_equals_the_single_score():
+    single = search.compile_score(**score_arguments())
+    batch = search.compile_batch_score(**score_arguments())
+
+    assert batch(CANDIDATES) == pytest.approx(
+        [single(candidate) for candidate in CANDIDATES], rel=1e-5
+    )
+
+
+def test_cma_search_gives_the_same_start_as_the_single_scorer(monkeypatch):
+    batched = run_cma_search(max_evals=24)
+
+    def one_at_a_time(**kwargs):
+        single = search.compile_score(**kwargs)
+        return lambda candidates: [single(c) for c in candidates]
+
+    monkeypatch.setattr(search, "compile_batch_score", one_at_a_time)
+    single = run_cma_search(max_evals=24)
+
+    assert batched == pytest.approx(single, rel=1e-5)
 
 
 def test_cma_search_falls_back_when_every_point_fails(monkeypatch, caplog):
     """A point that failed is never returned as a start value"""
     monkeypatch.setattr(
         search,
-        "compile_score",
-        lambda **kwargs: lambda hyperparams: search.PENALTY * 1.5,
+        "compile_batch_score",
+        lambda **kwargs: lambda candidates: [search.PENALTY * 1.5] * len(candidates),
     )
     with caplog.at_level("WARNING"):
         hyperparams = cmaes.cma_search(
