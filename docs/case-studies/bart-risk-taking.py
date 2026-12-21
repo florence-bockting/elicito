@@ -31,11 +31,11 @@
 # **Main results**
 #
 # - The two models give the same distributions: the largest KS distance is
-#   0.023.
-# - The elicited quantiles agree with the quantiles of both experts.
+#   0.014.
+# - The elicited Gamma priors give the quantiles of both experts.
 # - An expert who agrees with the data changes the posterior only a little.
-#   An expert who expects too much risk holds the posterior at the bound of
-#   the Uniform prior.
+#   With an expert who expects too much risk, the data move the posterior
+#   into the tail of the prior.
 #
 # > **Note:** the adapter needs the optional dependency `pymc`. Install it
 # > with `pip install "elicito[pymc]"`.
@@ -190,6 +190,12 @@ plt.show()
 # \gamma^+ \sim \operatorname{Uniform}(0, 10), \qquad
 # \beta \sim \operatorname{Uniform}(0, 10).$$
 #
+# The book prior, Uniform(0, 10), is the reference. The elicited priors are
+# Gamma priors, $\gamma^+ \sim \operatorname{Gamma}(a_{\gamma}, b_{\gamma})$
+# and $\beta \sim \operatorname{Gamma}(a_{\beta}, b_{\beta})$, with shape $a$
+# and rate $b$. A Gamma prior has positive values only, as both parameters
+# must have. It has no upper bound.
+#
 # The book model predicts only the decisions $d_k$ of the observed trials.
 # An expert cannot easily state knowledge about single decisions. We
 # therefore add an output that an expert can observe: **the number of
@@ -225,35 +231,52 @@ SHIFT = np.eye(K + 1, k=-1)  # moves entry m - 1 to entry m
 NEAR = 1.5  # |m - omega| < 1.5: within one pump of the plan
 
 
-def uniform_prior(name: str) -> Any:
-    """Add a Uniform(0, 10) prior with pm.Data bounds to the model"""
-    lower = pm.Data(f"{name}_lower", 0.0)
-    upper = pm.Data(f"{name}_upper", 10.0)
-    return pm.Uniform(name, lower=lower, upper=upper)
+# the names of the two inputs of each prior family
+INPUTS = {"uniform": ("lower", "upper"), "gamma": ("shape", "rate")}
 
 
-with pm.Model() as model:
-    gammap = uniform_prior("gammap")
-    beta = uniform_prior("beta")
-    omega = pm.Deterministic("omega", -gammap / np.log(1 - BURST))
+def add_prior(name: str, family: str) -> Any:
+    """Add a Uniform(0, 10) or a Gamma(1, 1) prior with pm.Data inputs"""
+    if family == "uniform":
+        lower = pm.Data(f"{name}_lower", 0.0)
+        upper = pm.Data(f"{name}_upper", 10.0)
+        return pm.Uniform(name, lower=lower, upper=upper)
+    shape = pm.Data(f"{name}_shape", 1.0)
+    rate = pm.Data(f"{name}_rate", 1.0)
+    return pm.Gamma(name, alpha=shape, beta=rate)
 
-    # the decisions of the observed trials
-    theta_k = pm.math.invlogit(beta * (k - omega))
-    pm.Bernoulli("djk", p=theta_k, observed=d)
 
-    # the number of pumps in one trial
-    theta_n = pm.math.invlogit(beta * (n - omega))
-    log_go_on = pt.log(pt.clip(1 - theta_n, 1e-12, 1.0)) + np.log(1 - BURST)
-    alive = pt.exp((BEFORE * log_go_on[..., None, :]).sum(axis=-1))  # A_n
-    stop = alive * theta_n
-    burst = alive * (1 - theta_n) * BURST
-    total = stop + (SHIFT * burst[..., None, :]).sum(axis=-1)
-    p_pumps = pm.Deterministic("p_pumps", total / total.sum(axis=-1, keepdims=True))
-    pm.Deterministic("pumps", pm.Categorical.dist(p=p_pumps))
+def bart_model(family: str) -> pm.Model:
+    """Build the BART model with priors of one family"""
+    with pm.Model() as bart:
+        gammap = add_prior("gammap", family)
+        beta = add_prior("beta", family)
+        omega = pm.Deterministic("omega", -gammap / np.log(1 - BURST))
 
-    # a stop at decision n comes after n - 1 pumps
-    near_plan = pt.abs(n - 1 - omega) < NEAR
-    pm.Deterministic("on_plan", (stop * near_plan).sum(axis=-1) / total.sum(axis=-1))
+        # the decisions of the observed trials
+        theta_k = pm.math.invlogit(beta * (k - omega))
+        pm.Bernoulli("djk", p=theta_k, observed=d)
+
+        # the number of pumps in one trial
+        theta_n = pm.math.invlogit(beta * (n - omega))
+        log_go_on = pt.log(pt.clip(1 - theta_n, 1e-12, 1.0)) + np.log(1 - BURST)
+        alive = pt.exp((BEFORE * log_go_on[..., None, :]).sum(axis=-1))  # A_n
+        stop = alive * theta_n
+        burst = alive * (1 - theta_n) * BURST
+        total = stop + (SHIFT * burst[..., None, :]).sum(axis=-1)
+        p_pumps = total / total.sum(axis=-1, keepdims=True)
+        p_pumps = pm.Deterministic("p_pumps", p_pumps)
+        pm.Deterministic("pumps", pm.Categorical.dist(p=p_pumps))
+
+        # a stop at decision n comes after n - 1 pumps
+        near_plan = pt.abs(n - 1 - omega) < NEAR
+        on_plan = (stop * near_plan).sum(axis=-1) / total.sum(axis=-1)
+        pm.Deterministic("on_plan", on_plan)
+    return bart
+
+
+model = bart_model("gamma")  # elicito learns its Gamma priors
+book_model = bart_model("uniform")  # the book prior, the reference
 
 # %% [markdown]
 # ## From PyMC to JAX
@@ -364,8 +387,10 @@ fig.tight_layout()
 plt.show()
 
 # %% [markdown]
-# The distributions of the two models overlap. $\omega$ is uniform because
-# its prior, $\gamma^+ \sim \operatorname{Uniform}(0, 10)$, is uniform.
+# The distributions of the two models overlap. The check uses the Gamma
+# model with its start values, Gamma(1, 1) for both parameters. $\omega$ is
+# $\gamma^+$ times a constant, so it has the shape of the Gamma(1, 1)
+# prior: an exponential distribution.
 #
 # ## Two simulated experts
 #
@@ -374,8 +399,11 @@ plt.show()
 #
 # | Expert | $\gamma^+$ | $\beta$ | Description |
 # | :-- | :-- | :-- | :-- |
-# | A | Uniform(0.3, 0.8) | Uniform(0.5, 1.5) | agrees with the data |
-# | B | Uniform(1, 2) | Uniform(0.5, 1.5) | expects more risk |
+# | A | Gamma(14.5, 26.4) | Gamma(12, 12) | agrees with the data |
+# | B | Gamma(27, 18) | Gamma(12, 12) | expects more risk |
+#
+# Expert A expects $\gamma^+$ near 0.55 (sd 0.14), expert B near 1.5 (sd
+# 0.29). Both expect $\beta$ near 1 (sd 0.29).
 #
 # Each expert gives quantiles of three quantities:
 #
@@ -389,35 +417,28 @@ plt.show()
 # 90 % quantiles. For the 10 % quantile, the question is: "Give a value
 # that is too low with a probability of 10 %."
 #
-# The number of pumps alone is not sufficient. With the pumps alone,
-# `elicito` can learn a prior with negative $\gamma^+$ and $\beta$. This
-# prior also gives the quantiles of the expert, but a negative risk
-# propensity has no meaning. $\omega$ is a model quantity, not an
-# observation. A real expert can still answer the question "How many pumps
-# does George plan to make?".
+# The number of pumps alone is not sufficient. Many pairs of $\gamma^+$
+# and $\beta$ give the same number of pumps. A fit with the pumps question
+# alone shows it: for expert B, three replications match the quantiles of
+# the pumps, but they learn a mean of $\beta$ of 0.56, 1.42 and 31.3.
+# $\omega$ is a model quantity, not an observation. A real expert can still
+# answer the question "How many pumps does George plan to make?".
 #
 # $\omega$ depends on $\gamma^+$ only. The question about $\omega$ fixes
 # the risk propensity; the question "on plan" gives the information about
 # the consistency $\beta$.
 #
-# A negative consistency has no meaning either. We put this known fact into
-# the prior: we replace the prior of $\beta$ that the adapter reads.
-# `el.hyper` with `lower=0.0` keeps both bounds of the Uniform prior
-# positive.
+# A negative risk propensity or consistency has no meaning. The Gamma
+# priors put this known fact into the prior: they have positive values
+# only. `elicito` reads the priors from the PyMC model, so no prior needs
+# to be changed.
 
 # %%
+# dist.Gamma(shape, rate)
 EXPERTS = {
-    "Expert A": {"gammap": dist.Uniform(0.3, 0.8), "beta": dist.Uniform(0.5, 1.5)},
-    "Expert B": {"gammap": dist.Uniform(1.0, 2.0), "beta": dist.Uniform(0.5, 1.5)},
+    "Expert A": {"gammap": dist.Gamma(14.5, 26.4), "beta": dist.Gamma(12.0, 12.0)},
+    "Expert B": {"gammap": dist.Gamma(27.0, 18.0), "beta": dist.Gamma(12.0, 12.0)},
 }
-
-# both bounds of the consistency beta are positive
-parameters = adapter_pymc.parameters(model)
-parameters["beta"] = el.prior(
-    dist.Uniform,
-    low=el.hyper("beta_lower", lower=0.0),
-    high=el.hyper("beta_upper", lower=0.0),
-)
 
 PROBS = (0.1, 0.25, 0.5, 0.75, 0.9)
 targets = [
@@ -429,9 +450,7 @@ targets = [
 # %%
 fits = {}
 for expert, ground_truth in EXPERTS.items():
-    eliobj = el.Elicit(
-        model, targets, parameters, seeds=(1, 2, 3), epochs=400, verbose=False
-    )
+    eliobj = el.Elicit(model, targets, seeds=(1, 2, 3), epochs=1200, verbose=False)
     fits[expert] = eliobj.fit(
         el.expert.simulator(ground_truth=ground_truth, num_samples=10_000)
     )
@@ -446,15 +465,16 @@ for expert, ground_truth in EXPERTS.items():
 # therefore differ from the prior of the simulated expert, and the
 # elicitation is still correct.
 #
-# The learned prior of $\beta$ is narrower than the Uniform(0.5, 1.5) of
-# the simulated experts. A consistent George stops near his plan in about
-# the same share of trials for any large $\beta$. The answers therefore
-# fix the lower bound of the prior better than the upper bound.
+# The learned priors of $\gamma^+$ match the experts: mean 0.55 and sd
+# 0.15 for expert A, mean 1.51 and sd 0.29 for expert B. The learned prior
+# of $\beta$ is narrower than the Gamma(12, 12) of the simulated experts:
+# sd 0.19 and 0.17, against 0.29. A consistent George stops near his plan
+# in about the same share of trials for any large $\beta$. The answers
+# therefore say little about large values of $\beta$.
 #
-# `elicito` runs three replications, one for each seed. For expert B, one
-# replication fails: its quantiles of $\omega$ and "on plan" lie on a
-# horizontal line. The other two agree with the expert. We use the
-# replication with the lowest loss.
+# `elicito` runs three replications, one for each seed. For both experts,
+# all three replications agree with the expert. We use the replication with
+# the lowest loss.
 
 # %% tags=["remove_input"]
 for expert, fit in fits.items():
@@ -466,33 +486,30 @@ for expert, fit in fits.items():
     plt.show()
 
 # %% [markdown]
-# A Uniform prior has two bounds. The search can return them in the wrong
-# order, for example a lower bound of 0.8 and an upper bound of 0.3. The
-# samples are then the same, but PyMC needs `lower < upper`. We therefore
-# sort each pair of bounds.
-# The table lists the bounds of each prior.
+# The table lists the inputs of each prior: the bounds of the Uniform book
+# prior, the shape and the rate of each elicited Gamma prior.
 
 # %%
 PARAMETERS = ("gammap", "beta")
 
 
-def bounds(fit: Any) -> dict[str, tuple[float, float]]:
-    """Return the sorted Uniform bounds of each parameter, best replication"""
+def gamma_inputs(fit: Any) -> dict[str, tuple[float, float]]:
+    """Return the shape and the rate of each Gamma prior, best replication"""
     values = fit.hyperparameters()
     return {
-        name: tuple(sorted((values[f"{name}_lower"], values[f"{name}_upper"])))
-        for name in PARAMETERS
+        name: (values[f"{name}_shape"], values[f"{name}_rate"]) for name in PARAMETERS
     }
 
 
-PRIORS = {"Book": {name: (0.0, 10.0) for name in PARAMETERS}}
-PRIORS |= {expert: bounds(fit) for expert, fit in fits.items()}
+# each prior: its family, and the two inputs of each parameter
+PRIORS = {"Book": ("uniform", {name: (0.0, 10.0) for name in PARAMETERS})}
+PRIORS |= {expert: ("gamma", gamma_inputs(fit)) for expert, fit in fits.items()}
 
-print(f"{'prior':<10}{'gammap':>14}{'beta':>14}")
-for label, prior in PRIORS.items():
+print(f"{'prior':<10}{'family':<9}{'gammap':>14}{'beta':>14}")
+for label, (family, prior) in PRIORS.items():
     print(
-        f"{label:<10}"
-        + "".join(f"{f'{lo:.2f}, {hi:.2f}':>14}" for lo, hi in prior.values())
+        f"{label:<10}{family:<9}"
+        + "".join(f"{f'{a:.2f}, {b:.2f}':>14}" for a, b in prior.values())
     )
 
 # %% [markdown]
@@ -500,17 +517,20 @@ for label, prior in PRIORS.items():
 #
 # We now give each elicited prior back to the PyMC model with
 # `pm.set_data`. PyMC then fits the model to George's data. The book prior,
-# Uniform(0, 10), is the reference.
+# Uniform(0, 10), is the reference: it uses the same model with Uniform
+# priors.
 
 # %%
+MODELS = {"uniform": book_model, "gamma": model}
+
 posteriors = {}
-for label, prior in PRIORS.items():
-    with model:
+for label, (family, prior) in PRIORS.items():
+    with MODELS[family]:
         pm.set_data(
             {
                 f"{name}_{side}": value
                 for name, pair in prior.items()
-                for side, value in zip(("lower", "upper"), pair)
+                for side, value in zip(INPUTS[family], pair)
             }
         )
         # JAX runs threads; forkserver starts the chains without os.fork()
@@ -540,10 +560,13 @@ SYMBOL = {"gammap": r"$\gamma^+$", "beta": r"$\beta$"}
 fig, axs = plt.subplots(len(PARAMETERS), len(PRIORS), figsize=(9, 4.5), sharex="row")
 for row, name in enumerate(PARAMETERS):
     grid = np.linspace(*X_RANGE[name], 1000)
-    for col, (label, prior) in enumerate(PRIORS.items()):
+    for col, (label, (family, prior)) in enumerate(PRIORS.items()):
         ax = axs[row, col]
-        lower, upper = prior[name]
-        prior_density = stats.uniform(lower, upper - lower).pdf(grid)
+        a, b = prior[name]
+        if family == "uniform":
+            prior_density = stats.uniform(a, b - a).pdf(grid)
+        else:
+            prior_density = stats.gamma(a, scale=1 / b).pdf(grid)
         ax.fill_between(grid, prior_density, color=GREY, alpha=0.3, lw=0)
         ax.plot(grid, prior_density, color=GREY, lw=1.5, label="prior")
         ax.hist(
@@ -566,12 +589,13 @@ plt.show()
 
 # %% [markdown]
 # - **Book prior and expert A.** The posteriors are almost the same: mean
-#   0.70 for $\gamma^+$ with both priors, 0.74 and 0.73 for $\beta$. The
-#   data have 284 decisions, so they dominate a prior that agrees with them.
-# - **Expert B.** Both posteriors stay at the lower bound of their prior:
-#   $\gamma^+$ at 1 (90 % interval 1.00 to 1.01) and $\beta$ at 0.80
-#   (0.80 to 0.83). The data cannot move a parameter past the bound of a
-#   Uniform prior.
+#   0.70 and 0.67 for $\gamma^+$, 0.74 and 0.81 for $\beta$. The data have
+#   284 decisions, so they dominate a prior that agrees with them.
+# - **Expert B.** Expert B expects $\gamma^+$ near 1.5. The posterior mean
+#   is 0.70 (90 % interval 0.63 to 0.76), as with the book prior. The
+#   posterior lies in the left tail of the prior: the expert and the data
+#   disagree. A Gamma prior has no upper bound, so the data can move the
+#   posterior far from the prior.
 #
 # ## Does the model fit the data?
 #
@@ -603,30 +627,29 @@ fig.tight_layout()
 plt.show()
 
 # %% [markdown]
-# The book prior and expert A show the same misfit. George never stops
-# before the first pump, but the model predicts a median of 7 such trials.
-# And George stops after one pump in 33 trials, more than the 90 % interval
+# All three priors show the same misfit. George never stops before the
+# first pump, but the model predicts a median of 6 or 7 such trials. And
+# George stops after one pump in 33 trials, more than the 90 % interval
 # allows.
 #
-# With expert B, the misfit is larger. The posterior is held at the bounds
-# of the prior, so the model expects more risk than George takes. It
-# predicts too few trials with 1 and 3 pumps, and too many with 5 and 6
-# pumps.
+# Expert B does not add a misfit. The data moved its posterior to the
+# posterior of the book prior, so the predictions are almost the same.
 #
 # ## Takeaways
 #
 # - **Translation.** One call translates the PyMC model. The largest KS
-#   distance of the four outputs is 0.023.
+#   distance of the four outputs is 0.014.
 # - **Elicitation.** Check the elicited quantiles against the quantiles of
 #   the expert. Different priors can give the same quantiles.
 # - **Posterior predictive check.** No prior repairs a misfit of the
 #   model: George's trials with 0 and 1 pumps.
-# - **Uniform priors.** A Uniform prior is a strong statement. The data
-#   cannot move the posterior past its bounds. A wrong expert then gives a
-#   wrong posterior, and the posterior predictive check shows it.
-# - **Known facts.** Put what is known for sure into the prior
-#   specification, for example a positive $\beta$. The questions to the
-#   expert may not rule out impossible values.
+# - **Gamma priors.** A Gamma prior has no upper bound. With a wrong
+#   expert, the data move the posterior into the tail of the prior. Compare
+#   the posterior with the prior: a posterior in the tail shows that the
+#   expert and the data disagree.
+# - **Known facts.** Put what is known for sure into the prior family, for
+#   example a positive $\gamma^+$ and $\beta$. The questions to the expert
+#   may not rule out impossible values.
 #
 # ## Appendix
 #
