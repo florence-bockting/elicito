@@ -48,6 +48,7 @@ if os.path.isdir("docs/case-studies"):
     os.chdir("docs/case-studies")
 
 # %%
+import sys
 from typing import Any
 
 import jax
@@ -533,14 +534,15 @@ for label, (family, prior) in PRIORS.items():
                 for side, value in zip(INPUTS[family], pair)
             }
         )
-        # JAX runs threads; forkserver starts the chains without os.fork()
+        # JAX runs threads; forkserver starts the chains without os.fork().
+        # Windows has no forkserver, and spawn does not fork either.
         idata = pm.sample(
             1000,
             tune=1000,
             chains=4,
             random_seed=1,
             progressbar=False,
-            mp_ctx="forkserver",
+            mp_ctx="spawn" if sys.platform == "win32" else "forkserver",
         )
     posteriors[label] = idata.posterior
 

@@ -50,6 +50,7 @@ _ = joblib.Parallel(n_jobs=5)(joblib.delayed(_warm)() for _ in range(5))
 # ## Imports
 
 # %%
+import sys
 from typing import Any
 
 import arviz as az
@@ -226,8 +227,9 @@ for r in range(5):
         random_seed=2026,
         progressbar=False,
         model=pymc_model,
-        # JAX runs threads; forkserver starts the chains without os.fork()
-        mp_ctx="forkserver",
+        # JAX runs threads; forkserver starts the chains without os.fork().
+        # Windows has no forkserver, and spawn does not fork either.
+        mp_ctx="spawn" if sys.platform == "win32" else "forkserver",
     )
 
 # %% [markdown]
