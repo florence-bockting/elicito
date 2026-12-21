@@ -10,6 +10,7 @@ import pytest
 
 import elicito as el
 from elicito import _settings
+from elicito.losses import spread_penalty
 from elicito.optimizers import cmaes, search
 from elicito.optimizers.sgd import (
     MAX_SKIPPED_STEPS,
@@ -17,6 +18,7 @@ from elicito.optimizers.sgd import (
     _with_scale,
     sgd_training,
 )
+from elicito.parameters._base import hyperparameter_values
 from elicito.parameters.priors import Priors
 from elicito.specs import _name_priors
 from elicito.utils import get_expert_data
@@ -191,14 +193,7 @@ def test_cma_training_records_one_point_per_generation():
 
 
 def test_cma_training_spends_the_budget(monkeypatch):
-    calls = []
-    original = search.evaluate
-
-    def counted(**kwargs):
-        calls.append(1)
-        return original(**kwargs)
-
-    monkeypatch.setattr(search, "evaluate", counted)
+    calls = count_evaluations(monkeypatch)
     run_cmaes(epochs=12)
 
     # the budget, plus the final evaluation of the best point
@@ -233,14 +228,21 @@ def record_runs(monkeypatch):
 
 
 def count_evaluations(monkeypatch):
+    """Count each scored candidate, batched or single, but no padding"""
     calls = []
     original = search.evaluate
+    original_batch = search.score_candidates
 
     def counted(**kwargs):
         calls.append(1)
         return original(**kwargs)
 
+    def counted_batch(batch, candidates, size, kappa=0.0):
+        calls.extend([1] * len(candidates))
+        return original_batch(batch, candidates, size, kappa)
+
     monkeypatch.setattr(search, "evaluate", counted)
+    monkeypatch.setattr(search, "score_candidates", counted_batch)
     return calls
 
 
@@ -327,6 +329,91 @@ def test_the_compiled_evaluation_equals_the_plain_one():
     )
 
     assert compiled == pytest.approx(plain, rel=1e-4)
+
+
+CANDIDATES = [
+    START,
+    {"mu0": 1.0, "sigma0": -0.5, "sigma1": 0.3},
+    {"mu0": 3.0, "sigma0": 0.2, "sigma1": -1.0},
+]
+
+
+def batch_setup(penalty=None):
+    """Prior model, expert data, and the single and the batched scorer"""
+    prior_model = prior(trainer(1))
+    data = expert_data()
+    run = search.compile_evaluate(prior_model, model, TARGETS, data, 0)
+    batch = search.compile_batch_evaluate(
+        prior_model,
+        model,
+        TARGETS,
+        data,
+        0,
+        hyper_penalty=penalty,
+        parameters=PARAMETERS,
+    )
+    return prior_model, data, run, batch
+
+
+def single_scores(candidates, kappa=0.0, penalty=None):
+    """Score each candidate alone, as cma_training did before the batch"""
+    prior_model, data, run, _ = batch_setup(penalty)
+    scores = []
+    for candidate in candidates:
+        values = {name: jnp.asarray(v, jnp.float32) for name, v in candidate.items()}
+        value, output = search.evaluate(
+            prior_model=prior_model,
+            expert_elicited_statistics=data,
+            model=model,
+            targets=TARGETS,
+            seed=0,
+            run=run,
+            values=values,
+        )
+        if value < search.PENALTY:
+            if kappa:
+                value += kappa * float(spread_penalty(output["prior_samples"]))
+            if penalty is not None:
+                value += float(penalty(hyperparameter_values(values, PARAMETERS)))
+        scores.append(value)
+    return scores
+
+
+def batch_scores(candidates, size, kappa=0.0, penalty=None):
+    *_, batch = batch_setup(penalty)
+    points = search.score_candidates(batch, candidates, size, kappa)
+    return [point["value"] for point in points]
+
+
+def test_the_batched_scores_equal_the_single_ones():
+    assert batch_scores(CANDIDATES, 3) == pytest.approx(
+        single_scores(CANDIDATES), rel=1e-5
+    )
+
+
+def test_the_batch_scores_an_overflow_like_evaluate():
+    # a scale of 1e38 overflows float32 in a share of the draws
+    overflow = [{"mu0": 0.0, "sigma0": 0.0, "sigma1": 1e38}]
+    (single,) = single_scores(overflow)
+    (batched,) = batch_scores(overflow, 1)
+
+    assert single > search.PENALTY
+    assert batched == pytest.approx(single, rel=1e-3)
+
+
+def test_the_batch_adds_the_penalties():
+    expected = single_scores(CANDIDATES, kappa=0.1, penalty=pull_mu0)
+    batched = batch_scores(CANDIDATES, 3, kappa=0.1, penalty=pull_mu0)
+
+    assert batched == pytest.approx(expected, rel=1e-5)
+
+
+def test_padding_returns_one_score_per_candidate():
+    # chunks of 2: the second chunk holds one candidate and one copy
+    padded = batch_scores(CANDIDATES, 2)
+
+    assert len(padded) == len(CANDIDATES)
+    assert padded == pytest.approx(batch_scores(CANDIDATES, 3), rel=1e-6)
 
 
 def test_cma_search_returns_one_finite_value_per_hyperparameter():

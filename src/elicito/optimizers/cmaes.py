@@ -409,13 +409,23 @@ def cma_training(  # noqa: PLR0912, PLR0913, PLR0915
             for name, value in zip(names, vector)
         }
 
-    # compiled once, then re-used for every candidate
+    kappa = trainer.get("kappa", 0.0)
+    hyper_penalty = trainer.get("penalty")
+
+    # compiled once: the batch scores the candidates of a generation, the
+    # single run gives the full outputs of the returned point
+    batch = search.compile_batch_evaluate(
+        prior_model,
+        model,
+        targets,
+        expert_elicited_statistics,
+        seed,
+        hyper_penalty=hyper_penalty,
+        parameters=parameters,
+    )
     run = search.compile_evaluate(
         prior_model, model, targets, expert_elicited_statistics, seed
     )
-
-    kappa = trainer.get("kappa", 0.0)
-    hyper_penalty = trainer.get("penalty")
 
     def objective(vector: Any) -> tuple[float, dict[str, Any]]:
         values = as_values(vector)
@@ -457,18 +467,15 @@ def cma_training(  # noqa: PLR0912, PLR0913, PLR0915
 
     def record(point: dict[str, Any], seconds: float) -> None:
         """Add one history point. Its loss and its values describe one point."""
-        method.record_epoch(
-            res_dict,
-            point["output"]["prior_samples"],
-            as_values(point["values"]),
-            parameters,
-        )
+        # the parametric method records the values only; CMA-ES never
+        # trains a deep prior, so no prior samples are needed here
+        method.record_epoch(res_dict, None, as_values(point["values"]), parameters)
         # the history keeps the score of the search, not the raw loss. A
         # point whose forward simulation overflows carries a small raw loss,
         # and would else read as progress.
         total_losses.append(jnp.asarray(point["value"], dtype=jnp.float32))
-        component_losses.append(point["output"]["loss_component"])
-        penalties.append(spread_penalty(point["output"]["prior_samples"]))
+        component_losses.append(point["loss_component"])
+        penalties.append(point["penalty"])
         time_per_epoch.append(seconds)
 
     restarts = bool(optimizer.get("restarts", True))
@@ -503,19 +510,19 @@ def cma_training(  # noqa: PLR0912, PLR0913, PLR0915
         generation_time_start = time.time()
 
         candidates = strategy.ask()
+        # chunks of the first population: a restart keeps the compiled shape
+        points = search.score_candidates(
+            batch, [dict(zip(names, c)) for c in candidates], step, kappa
+        )
         losses = []
-        leader: dict[str, Any] = {"value": None, "values": None, "output": None}
-        for candidate in candidates:
-            value, output = objective(candidate)
+        leader: dict[str, Any] = {"value": None, "values": None}
+        for candidate, point in zip(candidates, points):
+            value = point["value"]
             losses.append(value)
             if leader["value"] is None or value < leader["value"]:
-                leader = {"value": value, "values": candidate, "output": output}
+                leader = {**point, "values": candidate}
             if value < best["value"]:
-                best = {
-                    "value": value,
-                    "values": np.array(candidate, dtype=np.float64),
-                    "output": output,
-                }
+                best = {**point, "values": np.array(candidate, dtype=np.float64)}
         used += len(candidates)
         strategy.tell(candidates, losses)
 
