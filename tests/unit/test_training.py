@@ -12,7 +12,7 @@ import pytest
 import elicito as el
 from elicito import _settings
 from elicito.losses import spread_penalty
-from elicito.optimizers import cmaes, search
+from elicito.optimizers import cmaes, search, sgd
 from elicito.optimizers.sgd import (
     MAX_SKIPPED_STEPS,
     _apply_or_skip,
@@ -212,6 +212,89 @@ def test_sgd_adds_the_penalty():
     free, _ = run_sgd(epochs=20)
     pulled, _ = run_sgd(epochs=20, penalty=pull_mu0)
     assert pulled["hyperparameter"]["mu0"][-1] < free["hyperparameter"]["mu0"][-1]
+
+
+def run_deep(epochs):
+    network = el.flow(num_layers=2, width=16, depth=1)
+    train = trainer(epochs, network=network)
+    return sgd_training(
+        expert_data(),
+        prior(train, DEEP_PARAMETERS, network),
+        train,
+        dict(optimizer=optax.adam(0.01)),
+        model,
+        TARGETS,
+        DEEP_PARAMETERS,
+        seed=0,
+        progress=0,
+    )
+
+
+def test_the_history_does_not_depend_on_the_chunk_size(monkeypatch):
+    monkeypatch.setattr(sgd, "CHUNK_EPOCHS", 1)
+    one, _ = run_sgd(epochs=10)
+    monkeypatch.setattr(sgd, "CHUNK_EPOCHS", 4)
+    four, _ = run_sgd(epochs=10)
+
+    assert losses(four) == pytest.approx(losses(one), rel=1e-6)
+    assert four["hyperparameter"]["mu0"] == pytest.approx(
+        one["hyperparameter"]["mu0"], rel=1e-6
+    )
+
+
+def test_a_stop_in_the_middle_of_a_chunk_cuts_the_history(monkeypatch):
+    # chunks of 4: the fifth failed step is the first epoch of the second chunk
+    monkeypatch.setattr(sgd, "CHUNK_EPOCHS", 4)
+    history, results = run_sgd(penalty=lambda hyper: jnp.nan)
+
+    assert len(history["loss"]) == MAX_SKIPPED_STEPS
+    assert len(history["hyperparameter"]["mu0"]) == 1 + MAX_SKIPPED_STEPS
+    for weight in results["learned_weights"].values():
+        np.testing.assert_array_equal(weight, 0.0)
+
+
+def test_a_last_shorter_chunk_gives_one_point_per_epoch(monkeypatch):
+    monkeypatch.setattr(sgd, "CHUNK_EPOCHS", 4)
+    history, _ = run_sgd(epochs=10)
+
+    assert len(history["loss"]) == len(history["time"]) == 10
+    assert len(history["hyperparameter"]["mu0"]) == 1 + 10
+    assert len(history["hyperparameter_gradient"]) == 10
+
+
+def test_the_deep_history_has_one_entry_per_epoch(monkeypatch):
+    monkeypatch.setattr(sgd, "CHUNK_EPOCHS", 4)
+    history, _ = run_deep(6)
+
+    assert len(history["loss"]) == 6
+    assert len(history["hyperparameter"]["means"]) == 6
+    assert history["hyperparameter"]["stds"][0].shape == (2,)
+
+
+def test_the_results_describe_the_returned_values():
+    train = trainer(10)
+    _, results = run_sgd(epochs=10)
+    learned = Priors(
+        ground_truth=False,
+        init_matrix_slice=results["learned_weights"],
+        trainer=train,
+        parameters=PARAMETERS,
+        network=None,
+        expert=None,
+        seed=0,
+    )
+    _, output = search.evaluate(
+        prior_model=learned,
+        expert_elicited_statistics=expert_data(),
+        model=model,
+        targets=TARGETS,
+        seed=0,
+    )
+
+    for name, value in output["elicited_statistics"].items():
+        np.testing.assert_allclose(
+            results["elicited_statistics"][name], value, rtol=1e-5
+        )
 
 
 def test_cma_training_lowers_the_loss():

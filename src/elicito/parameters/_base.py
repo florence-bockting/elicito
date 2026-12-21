@@ -4,9 +4,18 @@ Constraints shared by the prior-learning methods
 
 from typing import Any
 
+import numpy as np
+
 from elicito.types import (
     Parameter,
 )
+
+
+def store_record(history: dict[str, Any], record: dict[str, Any]) -> None:
+    """Append one epoch's record: a float for a scalar, else a NumPy array."""
+    for key, value in record.items():
+        array = np.asarray(value)
+        history[key].append(float(array) if array.ndim == 0 else array)
 
 
 def _constraints(parameters: list[Parameter]) -> dict[str, Any]:

@@ -9,6 +9,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from elicito.parameters._base import store_record
 from elicito.parameters.flow import Flow
 from elicito.types import (
     Initializer,
@@ -22,6 +23,9 @@ class DeepPrior:
     """Joint non-parametric prior via a normalizing flow."""
 
     name = PriorMethods.deep_prior.value
+    # `finalize` never reads the gradients of the flow, so the training does
+    # not keep them
+    keeps_gradients = False
 
     def build(
         self,
@@ -70,6 +74,15 @@ class DeepPrior:
         """Create the per-epoch record, seeded with the initial values."""
         return {"means": [], "stds": []}
 
+    def epoch_record(
+        self, prior_sim: Any, trainable_vars: Any, parameters: list[Parameter]
+    ) -> dict[str, Any]:
+        """Return this epoch's values as arrays; works inside a compiled step."""
+        return {
+            "means": jnp.mean(prior_sim, (0, 1)),
+            "stds": jnp.mean(jnp.std(prior_sim, 1), 0),
+        }
+
     def record_epoch(
         self,
         history: dict[str, Any],
@@ -78,8 +91,7 @@ class DeepPrior:
         parameters: list[Parameter],
     ) -> None:
         """Append this epoch's values to the record."""
-        history["means"].append(np.asarray(jnp.mean(prior_sim, (0, 1))))
-        history["stds"].append(np.asarray(jnp.mean(jnp.std(prior_sim, 1), 0)))
+        store_record(history, self.epoch_record(prior_sim, trainable_vars, parameters))
 
     def finalize(
         self,

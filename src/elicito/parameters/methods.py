@@ -17,6 +17,7 @@ class PriorMethod(Protocol):
     """Behaviour that differs between the prior-learning methods."""
 
     name: str
+    keeps_gradients: bool
 
     def build(
         self,
@@ -48,6 +49,12 @@ class PriorMethod(Protocol):
         self, prior_model: Any, parameters: list[Parameter]
     ) -> dict[str, Any]:
         """Create the per-epoch record, seeded with the initial values."""
+        ...
+
+    def epoch_record(
+        self, prior_sim: Any, trainable_vars: Any, parameters: list[Parameter]
+    ) -> dict[str, Any]:
+        """Return this epoch's values as arrays; works inside a compiled step."""
         ...
 
     def record_epoch(

@@ -10,12 +10,13 @@ from typing import Any
 import equinox as eqx
 import jax
 import jax.numpy as jnp
+import numpy as np
 import optax
 
 from elicito._progress import ProgressTable
 from elicito.losses import spread_penalty, total_loss
 from elicito.models import simulate_and_elicit
-from elicito.parameters._base import hyperparameter_values
+from elicito.parameters._base import hyperparameter_values, store_record
 from elicito.parameters.methods import get_method
 from elicito.parameters.priors import Priors
 from elicito.types import Parameter, Target, Trainer
@@ -24,6 +25,9 @@ logger = logging.getLogger(__name__)
 
 MAX_SKIPPED_STEPS = 5
 """Number of non-finite steps in a row after which training stops."""
+
+CHUNK_EPOCHS = 25
+"""Number of epochs in one compiled call. The progress bar moves once per chunk."""
 
 
 def _with_scale(optimizer: Any) -> Any:
@@ -213,8 +217,8 @@ def sgd_training(  # noqa: PLR0913, PLR0915
         )
         return loss, aux
 
-    @eqx.filter_jit
-    def train_step(values: Any, state: Any, n_skipped: Any) -> tuple[Any, ...]:
+    def epoch(carry: tuple[Any, ...], _: Any) -> tuple[tuple[Any, ...], Any]:
+        values, state, n_skipped, stopped = carry
         (loss, aux), gradients = jax.value_and_grad(loss_fn, has_aux=True)(values)
         step_ok = jnp.isfinite(loss)
         for gradient in jax.tree_util.tree_leaves(gradients):
@@ -223,15 +227,46 @@ def sgd_training(  # noqa: PLR0913, PLR0915
         new_values, new_state = _apply_or_skip(
             step_ok, optax.apply_updates(values, updates), values, new_state, state
         )
+        # a stopped run changes nothing more; its later epochs are cut from
+        # the history
+        new_values, new_state = jax.tree_util.tree_map(
+            lambda old, new: jnp.where(stopped, old, new),
+            (values, state),
+            (new_values, new_state),
+        )
         # failed steps in a row; a finite step resets the count
         n_skipped = jnp.where(step_ok, 0, n_skipped + 1)
-        return (loss, aux, gradients, step_ok, new_values, new_state, n_skipped)
+        stopped = stopped | (n_skipped >= MAX_SKIPPED_STEPS)
+        (penalty, indiv_losses, _, prior_sim, *_) = aux
+        out = {
+            "loss": loss,
+            "penalty": penalty,
+            "loss_component": indiv_losses,
+            "step_ok": step_ok,
+            "stopped": stopped,
+            "record": method.epoch_record(
+                prior_sim,
+                method.trainable_variables(with_values(new_values)),
+                parameters,
+            ),
+        }
+        if method.keeps_gradients:
+            out["gradients"] = gradients
+        return (new_values, new_state, n_skipped, stopped), out
 
-    total_losses = []
-    penalties = []
-    component_losses = []
-    gradients_ep = []
-    time_per_epoch = []
+    # Several epochs run in one compiled call. A call allocates its temporary
+    # buffers once, so the epochs of a chunk reuse them, and the host reads
+    # the results once per chunk. The carry is donated: the next chunk
+    # writes into its buffers.
+    @eqx.filter_jit(donate="all")
+    def train_chunk(carry: tuple[Any, ...], length: int) -> Any:
+        return jax.lax.scan(epoch, carry, None, length=length)
+
+    total_losses: list[Any] = []
+    penalties: list[Any] = []
+    component_losses: list[Any] = []
+    gradients_ep: list[Any] = []
+    time_per_epoch: list[float] = []
 
     bar = ProgressTable(
         "Training",
@@ -244,60 +279,50 @@ def sgd_training(  # noqa: PLR0913, PLR0915
     # A single non-finite step must not end the run. The update is skipped and
     # the learning rate is halved, which often lets the run recover. Training
     # stops only after MAX_SKIPPED_STEPS steps in a row have failed. The step
-    # decides and counts this itself.
-    n_skipped = jnp.zeros((), dtype=jnp.int32)
+    # decides and counts this itself. The copy keeps the arrays of
+    # `prior_model` out of the donated carry.
+    carry = jax.tree_util.tree_map(
+        jnp.copy,
+        (params, opt_state, jnp.zeros((), jnp.int32), jnp.zeros((), jnp.bool_)),
+    )
     n_skipped_total = 0
+    stopped = False
 
-    for _ in range(trainer["epochs"]):
-        # runtime of one epoch
-        epoch_time_start = time.time()
+    while len(total_losses) < trainer["epochs"] and not stopped:
+        chunk_time_start = time.time()
+        length = min(CHUNK_EPOCHS, trainer["epochs"] - len(total_losses))
+        carry, out = train_chunk(carry, length)
+        out = jax.device_get(out)
+        seconds = (time.time() - chunk_time_start) / length
 
-        (loss, aux, gradients, step_ok, params, opt_state, n_skipped) = train_step(
-            params, opt_state, n_skipped
+        # the run cannot recover; keep the epochs up to the one that stopped it
+        stops = np.flatnonzero(out["stopped"])
+        stopped = stops.size > 0
+        kept = int(stops[0]) + 1 if stopped else length
+
+        for i in range(kept):
+            total_losses.append(out["loss"][i])
+            penalties.append(out["penalty"][i])
+            component_losses.append([c[i] for c in out["loss_component"]])
+            time_per_epoch.append(seconds)
+            store_record(res_dict, {k: v[i] for k, v in out["record"].items()})
+            if method.keeps_gradients:
+                gradients_ep.append({k: g[i] for k, g in out["gradients"].items()})
+        n_skipped_total += int(np.sum(~out["step_ok"][:kept]))
+
+        bar.update(advance=kept, loss=float(total_losses[-1]), skipped=n_skipped_total)
+
+    if stopped:
+        msg = (
+            f"Loss is not finite for {MAX_SKIPPED_STEPS} steps in a row."
+            " Training stops."
         )
-        (
-            penalty,
-            indiv_losses,
-            train_elicits,
-            prior_sim,
-            model_sim,
-            target_quants,
-            loss_components_expert,
-            loss_components_training,
-        ) = aux
-
-        if not bool(step_ok):
-            n_skipped_total += 1
-
-        time_per_epoch.append(time.time() - epoch_time_start)
-        gradients_ep.append(gradients)
-        method.record_epoch(
-            res_dict,
-            prior_sim,
-            method.trainable_variables(with_values(params)),
-            parameters,
-        )
-
-        # savings per epoch (independent from chosen method)
-        total_losses.append(loss)
-        penalties.append(penalty)
-        component_losses.append(indiv_losses)
-
-        bar.update(loss=float(loss), skipped=n_skipped_total)
-
-        # the run cannot recover; stop after the epoch has been recorded
-        if int(n_skipped) >= MAX_SKIPPED_STEPS:
-            msg = (
-                f"Loss is not finite for {MAX_SKIPPED_STEPS} steps in a row."
-                " Training stops."
-            )
-            # a warm-up run inside the initialization sets progress=0. It must
-            # not print for each candidate.
-            if progress == 1:
-                print(msg)
-            else:
-                logger.info(msg)
-            break
+        # a warm-up run inside the initialization sets progress=0. It must
+        # not print for each candidate.
+        if progress == 1:
+            print(msg)
+        else:
+            logger.info(msg)
 
     bar.close()
 
@@ -316,6 +341,21 @@ def sgd_training(  # noqa: PLR0913, PLR0915
         "hyperparameter": res_dict,
     }
 
+    # the results describe the values that the training returns
+    params = carry[0]
+    (
+        _,
+        (
+            _,
+            _,
+            train_elicits,
+            prior_sim,
+            model_sim,
+            target_quants,
+            loss_components_expert,
+            loss_components_training,
+        ),
+    ) = eqx.filter_jit(loss_fn)(params)
     output_res = {
         "target_quantities": target_quants,
         "elicited_statistics": train_elicits,
