@@ -154,7 +154,7 @@ ground_truth = {
     "sigma": dist.HalfNormal(scale=7.0),
 }
 
-eliobj = el.Elicit(pymc_model, targets, seeds=(1, 2, 3, 4, 5), epochs=400)
+eliobj = el.Elicit(pymc_model, targets, seeds=(1, 2, 3, 4, 5), epochs=1200)
 fit = eliobj.fit(el.expert.simulator(ground_truth=ground_truth, num_samples=10_000))
 
 # %% [markdown]
@@ -170,20 +170,21 @@ for r in range(5):
 # %% [markdown]
 # ## Check the replications
 #
-# The replications do not agree. Replications 1 and 2 learn `sigma2 = 0`:
-# their prior of `sigma` is a point mass at 0. The search failed there. The
-# final loss of each replication shows it: replications 1 and 2 end near 3,
-# the others near 1. `fit.best()` returns the replication with the lowest
-# loss.
+# The replications agree on the noise: all five learn `sigma2` between 6.5
+# and 6.8. The final loss of each replication shows if the search succeeded.
+# Here all five end between 0.93 and 0.97. A replication with a much higher
+# final loss has stopped in a poor region. `fit.best()` returns the
+# replication with the lowest loss.
 
 # %%
 print("final loss:", fit.summary()["loss"]["final_loss"].values.round(2))
 print("best replication:", fit.best())
 
 # %% [markdown]
-# Replication 0 has a low loss, but it learns `sigma1 = 0`. Different priors
-# can give the same answers: the targets do not tell the spread of `beta1`
-# from the spread of `beta0` and `sigma`.
+# Replication 2 has a low loss, but it learns `sigma0 = 0.02`: its prior of
+# `beta0` is almost a point mass. Different priors can give the same answers:
+# the targets do not tell the spread of `beta0` from the spread of `beta1`
+# and `sigma`.
 #
 # Check the final loss of each replication before you use a prior. Use the
 # best replication, or compare the priors of the good ones.
@@ -243,9 +244,9 @@ pc_prior.add_legend("model")
 
 # %% [markdown]
 # The posteriors of the five elicited priors. The data have a noise of 2.
-# With replications 0, 3 and 4, the posterior of `sigma` is near 2.4. With
-# replications 1 and 2, it stays below 0.2: their prior holds `sigma` near
-# 0, and the data cannot move it.
+# With all five priors, the posterior of `sigma` is near 2.3. With
+# replication 2, the posterior of `beta0` stays narrow: its prior holds
+# `beta0` near 4.9, and the data cannot move it.
 
 # %%
 pc_posterior = az.plot_dist(
