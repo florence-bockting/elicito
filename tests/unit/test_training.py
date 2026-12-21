@@ -89,13 +89,16 @@ def run_sgd(epochs=50, penalty=None, optimizer=None):
     )
 
 
-def run_cmaes(epochs=40, penalty=None, sigma0=0.5):
+def run_cmaes(epochs=40, penalty=None, sigma0=0.5, restarts=None):
     train = trainer(epochs, penalty=penalty)
+    settings = dict(optimizer=cmaes.CMAES, sigma0=sigma0, popsize=4)
+    if restarts is not None:
+        settings["restarts"] = restarts
     return cmaes.cma_training(
         expert_data(),
         prior(train),
         train,
-        dict(optimizer=cmaes.CMAES, sigma0=sigma0, popsize=4),
+        settings,
         model,
         TARGETS,
         PARAMETERS,
@@ -211,6 +214,94 @@ def test_cma_training_adds_the_penalty():
     free, _ = run_cmaes()
     pulled, _ = run_cmaes(penalty=pull_mu0)
     assert pulled["hyperparameter"]["mu0"][-1] < free["hyperparameter"]["mu0"][-1]
+
+
+def record_runs(monkeypatch):
+    """Stall every run after 2 generations, and record each run's start"""
+    monkeypatch.setattr(cmaes, "STALL_GENERATIONS", 2)
+    monkeypatch.setattr(cmaes, "STALL_GAIN", 10.0)
+    runs = []
+    original = cmaes.cma.CMAEvolutionStrategy
+
+    def recorded(x0, sigma0, options):
+        strategy = original(x0, sigma0, options)
+        runs.append(dict(x0=list(x0), sigma0=sigma0, popsize=strategy.popsize))
+        return strategy
+
+    monkeypatch.setattr(cmaes.cma, "CMAEvolutionStrategy", recorded)
+    return runs
+
+
+def count_evaluations(monkeypatch):
+    calls = []
+    original = search.evaluate
+
+    def counted(**kwargs):
+        calls.append(1)
+        return original(**kwargs)
+
+    monkeypatch.setattr(search, "evaluate", counted)
+    return calls
+
+
+def test_cma_training_restarts_a_stalled_run_with_twice_the_population(monkeypatch):
+    runs = record_runs(monkeypatch)
+    run_cmaes(epochs=40)
+
+    # 3 generations of 4 (12), then 3 of 8 (24); 16 does not fit into 4
+    assert [run["popsize"] for run in runs] == [4, 8]
+    # each restart starts at the start value, with the first step size
+    assert runs[1]["x0"] == runs[0]["x0"]
+    assert runs[1]["sigma0"] == runs[0]["sigma0"]
+
+
+def test_cma_training_restarts_share_the_budget(monkeypatch):
+    record_runs(monkeypatch)
+    calls = count_evaluations(monkeypatch)
+    run_cmaes(epochs=40)
+
+    # the runs, plus the final evaluation of the best point
+    assert len(calls) == 12 + 24 + 1
+
+
+def test_cma_training_restart_runs_no_generation_past_the_budget(monkeypatch):
+    record_runs(monkeypatch)
+    calls = count_evaluations(monkeypatch)
+    history, _ = run_cmaes(epochs=30)
+
+    # 3 generations of 4 (12), then 2 of 8 (28); a third of 8 does not fit
+    assert len(calls) == 12 + 16 + 1
+    # one point for each 4 evaluations of the budget, rounded up
+    assert len(history["loss"]) == 8
+
+
+def test_cma_training_without_restarts_runs_once(monkeypatch):
+    runs = record_runs(monkeypatch)
+    calls = count_evaluations(monkeypatch)
+    run_cmaes(epochs=40, restarts=False)
+
+    assert [run["popsize"] for run in runs] == [4]
+    assert len(calls) == 40 + 1
+
+
+def test_cma_training_records_the_best_point_so_far(monkeypatch):
+    record_runs(monkeypatch)
+    history, _ = run_cmaes(epochs=40)
+    loss = losses(history)
+
+    # a restart starts worse than the best point, but the history does not
+    assert all(later <= earlier for earlier, later in zip(loss, loss[1:]))
+
+
+def test_cma_training_history_length_does_not_depend_on_restarts(monkeypatch):
+    once, _ = run_cmaes(epochs=40, restarts=False)
+    record_runs(monkeypatch)
+    restarted, _ = run_cmaes(epochs=40)
+
+    # replications are stacked, so their histories must have one length:
+    # one point for each 4 evaluations of the budget
+    assert len(restarted["loss"]) == len(once["loss"]) == 10
+    assert len(restarted["hyperparameter"]["mu0"]) == 1 + 10
 
 
 def test_the_compiled_evaluation_equals_the_plain_one():

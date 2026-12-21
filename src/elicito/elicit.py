@@ -253,8 +253,10 @@ class Elicit:
             a dictionary ``{hyperparameter name: step size}`` if the
             hyperparameters do not live on the same scale. A name that is not
             given gets the default step size. ``popsize`` is the number of
-            candidates in one generation. Ignored with a warning if the
-            optimizer is not CMA-ES.
+            candidates in one generation of the first run. A run that
+            stalls starts again with twice the population, inside the same
+            budget; ``restarts=False`` gives one run. Ignored with a warning
+            if the optimizer is not CMA-ES.
 
         seeds
             seeds of the training. One replication runs for each seed.
