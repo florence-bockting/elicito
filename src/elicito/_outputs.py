@@ -715,7 +715,11 @@ def create_datatree(
         MAIN_DIMS,
         "time_epoch",
         {
-            "description": "Elapsed time (i.e., wall time) per epoch in seconds.",
+            "description": (
+                "Elapsed time (i.e., wall time) per epoch in seconds. Gradient"
+                " descent runs several epochs in one compiled call; each of"
+                " them gets the average time of that call."
+            ),
             "unit": "seconds",
         },
     ).to_dataset()

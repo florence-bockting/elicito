@@ -15,7 +15,7 @@ backward pass of the flow of a deep prior, one of these products is slow.
 Switch the YNNPACK fusions off before JAX starts, in the shell:
 
 ```bash
-export XLA_FLAGS=--xla_cpu_experimental_ynn_fusion_type=
+export XLA_FLAGS="$XLA_FLAGS --xla_cpu_experimental_ynn_fusion_type="
 ```
 
 Or at the top of the script, before the first import of `jax` or `elicito`:
@@ -23,7 +23,8 @@ Or at the top of the script, before the first import of `jax` or `elicito`:
 ```python
 import os
 
-os.environ["XLA_FLAGS"] = "--xla_cpu_experimental_ynn_fusion_type="
+flag = "--xla_cpu_experimental_ynn_fusion_type="
+os.environ["XLA_FLAGS"] = f"{os.environ.get('XLA_FLAGS', '')} {flag}".strip()
 
 import elicito as el
 ```
