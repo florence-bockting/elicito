@@ -35,7 +35,9 @@ def model(
         from elicito.adapter import pymc as adapter_pymc
 
         if parameters is None:
-            return adapter_pymc.model(model)(), adapter_pymc.parameters(model)
+            return adapter_pymc.model(model)(), _name_priors(
+                adapter_pymc.parameters(model)
+            )
         return adapter_pymc.model(model)(), _name_priors(parameters)
     if parameters is None:
         msg = (

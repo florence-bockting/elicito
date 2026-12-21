@@ -19,8 +19,6 @@ from elicito.parameters._base import hyperparameter_values
 from elicito.specs import _name_priors
 from elicito.utils import get_expert_data
 
-pytest.importorskip("scipy")
-
 X = jnp.array([-1.0, 0.0, 1.0])
 PARAMETERS = _name_priors(
     {

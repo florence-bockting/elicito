@@ -8,7 +8,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from elicito.parameters._base import _constraints
+from elicito.parameters._base import _constraints, store_record
 from elicito.types import (
     Initializer,
     NFDict,
@@ -21,6 +21,8 @@ class ParametricPrior:
     """Independent parametric priors."""
 
     name = PriorMethods.parametric_prior.value
+    # the history keeps the gradient of each hyperparameter
+    keeps_gradients = True
 
     def __init__(self) -> None:
         # cache filled by `new_history`; the map is constant during training
@@ -86,6 +88,17 @@ class ParametricPrior:
             for name, value in prior_model.init_priors.items()
         }
 
+    def epoch_record(
+        self, prior_sim: Any, trainable_vars: Any, parameters: list[Parameter]
+    ) -> dict[str, Any]:
+        """Return this epoch's values as arrays; works inside a compiled step."""
+        constraints = self._constraints
+        if constraints is None:
+            constraints = _constraints(parameters)
+        return {
+            name: constraints[name](value) for name, value in trainable_vars.items()
+        }
+
     def record_epoch(
         self,
         history: dict[str, Any],
@@ -94,11 +107,7 @@ class ParametricPrior:
         parameters: list[Parameter],
     ) -> None:
         """Append this epoch's values to the record."""
-        constraints = self._constraints
-        if constraints is None:
-            constraints = _constraints(parameters)
-        for name, value in trainable_vars.items():
-            history[name].append(float(constraints[name](value)))
+        store_record(history, self.epoch_record(prior_sim, trainable_vars, parameters))
 
     def finalize(
         self,

@@ -101,7 +101,7 @@ def _infer(family: Any, arg: str, hyp: Hyper) -> Hyper:
 
 class Dtype:
     """
-    Create a tensorflow scalar or array depending on the vtype attribute.
+    Create a JAX scalar or array depending on the vtype attribute.
 
     Attributes
     ----------
@@ -739,8 +739,8 @@ class Expert:
         ground_truth
             True prior distribution(s). *Keys* refer to parameter names and
             *values* to prior distributions implemented as
-            [`tfp.distributions`](https://www.tensorflow.org/probability/api_docs/python/tfp/distributions)
-            object with predetermined hyperparameter values.
+            [NumPyro distributions](https://num.pyro.ai/en/stable/distributions.html)
+            with predetermined hyperparameter values.
             You can specify a prior distribution for each model parameter or
             a joint prior for all model parameters at once or any approach in
             between. Only requirement is that the dimensionality of all priors
@@ -762,28 +762,24 @@ class Expert:
 
         Examples
         --------
+        >>> import numpyro.distributions as dist  # doctest: +SKIP
         >>> el.expert.simulator(  # doctest: +SKIP
         >>>     ground_truth = {  # doctest: +SKIP
-        >>>         "beta0": tfd.Normal(loc=5, scale=1),  # doctest: +SKIP
-        >>>         "beta1": tfd.Normal(loc=2, scale=1),  # doctest: +SKIP
-        >>>         "sigma": tfd.HalfNormal(scale=10.0),  # doctest: +SKIP
+        >>>         "beta0": dist.Normal(loc=5, scale=1),  # doctest: +SKIP
+        >>>         "beta1": dist.Normal(loc=2, scale=1),  # doctest: +SKIP
+        >>>         "sigma": dist.HalfNormal(scale=10.0),  # doctest: +SKIP
         >>>     },  # doctest: +SKIP
         >>>     num_samples = 10_000  # doctest: +SKIP
         >>> )  # doctest: +SKIP
 
-        >>> el.expert.simulator(  # doctest: +SKIP
-        >>>     ground_truth = {  # doctest: +SKIP
-        >>>         "betas": tfd.MultivariateNormalDiag(  # doctest: +SKIP
-        >>>                 [5.,2.], [1.,1.]),  # doctest: +SKIP
-        >>>         "sigma": tfd.HalfNormal(scale=10.0),  # doctest: +SKIP
-        >>>     },  # doctest: +SKIP
-        >>>     num_samples = 10_000  # doctest: +SKIP
-        >>> )  # doctest: +SKIP
+        A joint distribution covers several parameters, in the order of
+        the model:
 
         >>> el.expert.simulator(  # doctest: +SKIP
         >>>     ground_truth = {  # doctest: +SKIP
-        >>>         "thetas": tfd.MultivariateNormalDiag([5.,2.,1.],  # doctest: +SKIP
-        >>>                                              [1.,1.,1.]),  # doctest: +SKIP
+        >>>         "betas": dist.Normal(  # doctest: +SKIP
+        >>>             jnp.array([5., 2.]), 1.).to_event(1),  # doctest: +SKIP
+        >>>         "sigma": dist.HalfNormal(scale=10.0),  # doctest: +SKIP
         >>>     },  # doctest: +SKIP
         >>>     num_samples = 10_000  # doctest: +SKIP
         >>> )  # doctest: +SKIP

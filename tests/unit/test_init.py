@@ -20,8 +20,6 @@ from tests.utils import eliobj as base_eliobj
 import elicito as el
 from elicito import Elicit
 
-scipy = pytest.importorskip("scipy")
-
 
 def base_priors():
     """The parameters of the shared fit, as the dict that Elicit takes"""

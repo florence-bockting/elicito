@@ -17,6 +17,7 @@ See https://oprypin.github.io/mkdocs-literate-nav/
     - [Use a PyMC model](how-to-guides/use-pymc-model.ipynb)
     - [Use a custom elicitation technique](how-to-guides/use-custom-query.ipynb)
     - [Share a hyperparameter](how-to-guides/share-a-hyperparameter.ipynb)
+    - [Speed up the training on the CPU](how-to-guides/speed-up-training-on-the-cpu.md)
 - [Case studies](case-studies/index.md)
     - [The human growth model](case-studies/human-growth.ipynb)
     - [Memory retention](case-studies/memory-retention.ipynb)

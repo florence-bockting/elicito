@@ -15,8 +15,7 @@
 # %% [markdown]
 # # Save and load the eliobj
 #
-# This guide shows how to save an `eliobj` to disk and load it again.
-# It works before and after the fit.
+# This guide shows how to save a fitted `eliobj` to disk and load it again.
 
 # %% tags=["hide"]
 import shutil
@@ -31,6 +30,7 @@ shutil.rmtree("results", ignore_errors=True)
 from typing import Any
 
 import numpyro.distributions as dist
+import xarray as xr
 
 import elicito as el
 
@@ -73,55 +73,69 @@ expert = {"ypred": [6.5, 8.0, 9.5]}
 eliobj = el.Elicit(Model(), targets, parameters, epochs=100, verbose=False)
 
 # %% [markdown]
-# ## Save the eliobj
+# ## Save a fitted eliobj
 #
 # Give a `name` or a `file`, not both.
 #
-# - `name="m1"` saves to `./results/{method}/{name}_{seed}.pkl`.
+# - `name="m1"` saves to `./results/{method}/{name}_{seed}.nc`.
 #   `method` is `parametric_prior` or `deep_prior`.
 #   `seed` is the first of the `seeds`.
-# - `file="results/m1"` saves to `results/m1.pkl`.
+# - `file="results/m1"` saves to `results/m1.nc`.
+#
+# The file is a netCDF file. It holds data only: the results, the answers
+# of the expert, and the number settings, such as `epochs` and `seeds`. It
+# holds no code: the model, the targets, the priors and the optimizer stay
+# in your script.
 
 # %%
+fit = eliobj.fit(expert)
 eliobj.save(name="m1")
 eliobj.save(file="results/m1")
 
 # %% [markdown]
-# ## Load and fit the eliobj
+# ## Load the fit
 #
-# `el.load` returns the saved `eliobj`.
-# An unfitted `eliobj` needs the answers of the expert to fit.
+# Build the `eliobj` again from code, with the same model, targets and
+# priors. Then give it to `el.load` with the file. `el.load` returns the
+# fit, with the same methods as the result of `fit()`. The `eliobj` that
+# you give stays unfitted.
 #
-# > **Note:** A file of elicito 0.9 or older does not load.
+# The file and the `eliobj` must match:
+#
+# - other priors, another flow, another method or, for a panel of several
+#   experts, another pool raise a `ValueError`;
+# - other number settings give a `UserWarning`. The fit keeps the saved
+#   settings.
+#
+# > **Note:** A file of elicito 0.9 or older is a pickle and does not load.
 # > `el.load` raises a `ValueError`. Set up the `eliobj` again and fit it.
 
 # %%
-eliobj_m1 = el.load("results/m1.pkl")
-fit = eliobj_m1.fit(expert)
-fit
+same_setup = el.Elicit(Model(), targets, parameters, epochs=100, verbose=False)
+
+fit_m1 = el.load("results/m1.nc", same_setup)
+fit_m1
 
 # %% [markdown]
-# ## Save and load a fitted eliobj
+# ## Read the file without elicito
 #
-# A fitted `eliobj` keeps its results and the answers of the expert.
-# `el.load` then returns the fit, with the same methods as the result of `fit()`.
+# The results are an `xarray.DataTree`. Any tool that reads netCDF can open
+# the file, for example `xarray`.
 
 # %%
-eliobj_m1.save(name="m2")
-
-fit_m2 = el.load("results/parametric_prior/m2_0.pkl")
-fit_m2
+with xr.open_datatree("results/m1.nc", engine="h5netcdf") as tree:
+    print(tree["history_stats/loss"]["total_loss"].values[:, -1])
 
 # %% [markdown]
-# ## Fit a fitted eliobj again
+# ## Fit a loaded eliobj again
 #
 # `fit.eliobj` is the loaded `eliobj`.
 # `fit()` raises a `ValueError` for a fitted `eliobj`.
 # To replace the results, set `overwrite=True`.
 
 # %%
-eliobj_m2 = fit_m2.eliobj
-fit = eliobj_m2.fit(expert, overwrite=True)
+eliobj_m1 = fit_m1.eliobj
+fit = eliobj_m1.fit(expert, overwrite=True)
 
 # %% [markdown]
 # ## Replace a saved file
@@ -130,23 +144,30 @@ fit = eliobj_m2.fit(expert, overwrite=True)
 # To replace the file, set `overwrite=True`.
 
 # %%
-eliobj_m2.save(name="m1", overwrite=True)
+eliobj_m1.save(file="results/m1", overwrite=True)
 
 # %% [markdown]
 # ## Save and load a panel of experts
 #
-# A fitted panel is saved with its `eliobj`.
-# `el.load` then returns the panel.
+# A fitted panel is saved with its `eliobj`. To load it, build the same
+# `eliobj` again, with the same `pool`. `el.load` then returns the panel.
 
 # %%
 experts = {
     "expert 1": {"ypred": [6.5, 8.0, 9.5]},
     "expert 2": {"ypred": [7.5, 9.0, 10.5]},
 }
-eliobj_panel = el.Elicit(
-    Model(), targets, parameters, pool="complete", epochs=100, verbose=False
-)
+
+
+def panel_setup() -> el.Elicit:
+    """Build the eliobj of the panel"""
+    return el.Elicit(
+        Model(), targets, parameters, pool="complete", epochs=100, verbose=False
+    )
+
+
+eliobj_panel = panel_setup()
 eliobj_panel.fit(experts)
 eliobj_panel.save(file="results/panel")
 
-el.load("results/panel.pkl")
+el.load("results/panel.nc", panel_setup())

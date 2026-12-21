@@ -43,8 +43,8 @@ joblib.Parallel(n_jobs=4)(joblib.delayed(_warm)() for _ in range(4))
 from functools import partial
 from typing import Any
 
-import matplotlib.pyplot as plt
 import jax.numpy as jnp
+import matplotlib.pyplot as plt
 import numpy as np
 import numpyro.distributions as dist
 
@@ -89,7 +89,7 @@ class ToyModel:
     Generative model of the linear regression
     """
 
-    def __call__(  # noqa: PLR0913
+    def __call__(
         self, beta0: Any, beta1: Any, sigma: Any, design_matrix: Any, *, key: Any
     ) -> dict[str, Any]:
         """
@@ -258,7 +258,8 @@ for j, ax in enumerate(axes):
     sd = float(np.sqrt(SIGMA[j] ** 2 + DELTA_SD[j] ** 2))
     grid = np.linspace(centre - 4 * sd, centre + 4 * sd, 300, dtype=np.float32)
     ax.hist(draws, bins=60, density=True, color="0.7", label="learned")
-    ax.plot(grid, np.exp(dist.Normal(centre, sd).log_prob(grid)), "k--", label="this panel")
+    density = np.exp(dist.Normal(centre, sd).log_prob(grid))
+    ax.plot(grid, density, "k--", label="this panel")
     ax.set(title=rf"$\beta_{j}$", yticks=[])
     ax.spines[["left", "right", "top"]].set_visible(False)
 axes[1].legend(frameon=False)

@@ -117,7 +117,7 @@ class ToyModel:
     Generative model of the linear regression
     """
 
-    def __call__(  # noqa: PLR0913
+    def __call__(
         self, beta0: Any, beta1: Any, sigma: Any, design_matrix: Any, *, key: Any
     ) -> dict[str, Any]:
         """

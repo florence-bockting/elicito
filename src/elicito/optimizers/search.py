@@ -6,12 +6,14 @@ from collections.abc import Callable
 from typing import Any
 
 import equinox as eqx
+import jax
 import jax.numpy as jnp
 import numpy as np
 
 from elicito import models
-from elicito.losses import total_loss
+from elicito.losses import spread_penalty, total_loss
 from elicito.parameters import methods
+from elicito.parameters._base import hyperparameter_values
 from elicito.parameters.priors import Priors
 from elicito.types import ExpertDict, Parameter, Target, Trainer
 
@@ -340,6 +342,151 @@ def compile_evaluate(
     return run
 
 
+def compile_batch_evaluate(  # noqa: PLR0913
+    prior_model: Any,
+    model: Callable[..., Any],
+    targets: list[Target],
+    expert_elicited_statistics: dict[str, Any],
+    seed: int,
+    hyper_penalty: Callable[[dict[str, Any]], Any] | None = None,
+    parameters: list[Parameter] | None = None,
+) -> Any:
+    """
+    Compile the scores of many candidates, for one call per batch
+
+    Each call of a compiled function has a fixed cost. A search that scores
+    one candidate per call pays it for every candidate. This function runs
+    the candidates of a batch with `jax.vmap` in one call, and returns only
+    the small values that a score needs.
+
+    Parameters
+    ----------
+    prior_model
+        Initialized prior model, ready to sample from.
+
+    model
+        Generative model.
+
+    targets
+        Elicitation techniques and target quantities.
+
+    expert_elicited_statistics
+        Elicited statistics of the expert.
+
+    seed
+        Seed used for the forward simulation. Every candidate uses it.
+
+    hyper_penalty
+        Term of the user on the hyperparameter values, or ``None``.
+
+    parameters
+        Model parameters. Needed with ``hyper_penalty``.
+
+    Returns
+    -------
+    batch :
+        Callable of stacked trainable values, one row per candidate. It
+        returns, one entry per candidate, the loss, the loss components, the
+        share of non-finite target quantities, the spread penalty and the
+        term of the user (zero without ``hyper_penalty``).
+
+    """
+    static = eqx.partition(prior_model.init_priors, eqx.is_inexact_array)[1]
+
+    def one(values: Any) -> Any:
+        current = eqx.tree_at(
+            lambda p: p.init_priors, prior_model, eqx.combine(values, static)
+        )
+        (elicited, prior_sim, _, target_quantities) = models.simulate_and_elicit(
+            current, model, targets, seed
+        )
+        (loss, indiv_losses, _, _) = total_loss(
+            elicit_training=elicited,
+            elicit_expert=expert_elicited_statistics,
+            targets=targets,
+        )
+        # the share of non-finite values, as `models.nonfinite_fraction`
+        flat = [
+            jnp.ravel(jnp.asarray(value, dtype=jnp.float32))
+            for value in target_quantities.values()
+        ]
+        bad = jnp.mean(~jnp.isfinite(jnp.concatenate(flat))) if flat else 0.0
+        user = jnp.zeros(())
+        if hyper_penalty is not None:
+            user = hyper_penalty(hyperparameter_values(values, parameters or []))
+        return (jnp.squeeze(loss), indiv_losses, bad, spread_penalty(prior_sim), user)
+
+    return eqx.filter_jit(jax.vmap(one))
+
+
+def score_candidates(
+    batch: Any, candidates: list[dict[str, Any]], size: int, kappa: float = 0.0
+) -> list[dict[str, Any]]:
+    """
+    Score candidates with a compiled batch, in chunks of one size
+
+    The last chunk is filled up with copies of its first candidate, so every
+    call has the same shape and the batch compiles once. The copies are not
+    scored. The rules of a score are those of
+    [`evaluate`][elicito.optimizers.search.evaluate]: a failed point gets a
+    graded `PENALTY`, a usable point adds the penalties.
+
+    Parameters
+    ----------
+    batch
+        Compiled batch from
+        [`compile_batch_evaluate`][elicito.optimizers.search.compile_batch_evaluate].
+
+    candidates
+        Trainable values of each candidate, by name.
+
+    size
+        Number of candidates in one call.
+
+    kappa
+        Weight of the spread penalty.
+
+    Returns
+    -------
+    points :
+        One dictionary per candidate, with the score (``value``), the loss
+        components and the spread penalty.
+
+    """
+    names = list(candidates[0])
+    points = []
+    for start in range(0, len(candidates), size):
+        chunk = candidates[start : start + size]
+        filled = chunk + [chunk[0]] * (size - len(chunk))
+        stacked = {
+            name: jnp.asarray([float(c[name]) for c in filled], dtype=jnp.float32)
+            for name in names
+        }
+        loss, components, bad, spread, user = batch(stacked)
+        loss, bad, spread_np, user = (
+            np.asarray(a, dtype=np.float64) for a in (loss, bad, spread, user)
+        )
+        for i in range(len(chunk)):
+            value = float(loss[i])
+            if bad[i] > 0.0:
+                value = PENALTY * (1.0 + float(bad[i]))
+            elif not np.isfinite(value):
+                value = PENALTY * 2.0
+            # a failed point keeps its order against the usable points
+            if value < PENALTY:
+                if kappa:
+                    value += kappa * float(spread_np[i])
+                value += float(user[i])
+            points.append(
+                {
+                    "value": value,
+                    "loss_component": [c[i] for c in components],
+                    "penalty": spread[i],
+                }
+            )
+    return points
+
+
 def compile_score(  # noqa: PLR0913
     expert_elicited_statistics: dict[str, Any],
     parameters: list[Parameter],
@@ -389,18 +536,7 @@ def compile_score(  # noqa: PLR0913
         loss of that point.
 
     """
-    names = hyper_names(parameters)
-    prior_model = Priors(
-        ground_truth=False,
-        init_matrix_slice=dict.fromkeys(names, jnp.array(0.0)),
-        trainer=trainer,
-        parameters=parameters,
-        network=None,
-        expert=expert,
-        seed=seed,
-    )
-    variables = methods.get_method(trainer["method"]).trainable_variables(prior_model)
-    var_names = variable_names(variables)
+    prior_model, var_names = _search_prior(parameters, trainer, expert, seed)
     run = compile_evaluate(
         prior_model, model, targets, expert_elicited_statistics, seed
     )
@@ -422,3 +558,83 @@ def compile_score(  # noqa: PLR0913
         return value
 
     return scorer
+
+
+def compile_batch_score(  # noqa: PLR0913
+    expert_elicited_statistics: dict[str, Any],
+    parameters: list[Parameter],
+    trainer: Trainer,
+    model: Callable[..., Any],
+    targets: list[Target],
+    expert: ExpertDict,
+    seed: int,
+) -> Any:
+    """
+    Build one prior model, and score many points in one call
+
+    The batched form of [`compile_score`][elicito.optimizers.search.compile_score].
+    A search that proposes several points at once, such as CMA-ES, scores
+    them in one call of
+    [`compile_batch_evaluate`][elicito.optimizers.search.compile_batch_evaluate].
+    The scores are those of `compile_score`.
+
+    Parameters
+    ----------
+    expert_elicited_statistics
+        Elicited statistics of the expert.
+
+    parameters
+        List including dictionary with all information about the
+        (hyper-)parameters.
+
+    trainer
+        Specification of trainer settings. Its ``num_samples`` decides how
+        many prior draws the loss uses.
+
+    model
+        Generative model.
+
+    targets
+        Elicitation techniques and target quantities.
+
+    expert
+        Expert specification.
+
+    seed
+        Seed used for the forward simulation.
+
+    Returns
+    -------
+    scores :
+        Callable that takes a list of points, each with one value per
+        hyperparameter name, and returns the loss of each point.
+
+    """
+    prior_model, var_names = _search_prior(parameters, trainer, expert, seed)
+    batch = compile_batch_evaluate(
+        prior_model, model, targets, expert_elicited_statistics, seed
+    )
+
+    def scores(candidates: list[dict[str, Any]]) -> list[float]:
+        values = [{name: c[name] for name in var_names} for c in candidates]
+        return [p["value"] for p in score_candidates(batch, values, len(values))]
+
+    return scores
+
+
+def _search_prior(
+    parameters: list[Parameter], trainer: Trainer, expert: ExpertDict, seed: int
+) -> tuple[Priors, list[str]]:
+    """Build the prior model of a search, and name its trainable values"""
+    names = hyper_names(parameters)
+    prior_model = Priors(
+        ground_truth=False,
+        init_matrix_slice=dict.fromkeys(names, jnp.array(0.0)),
+        trainer=trainer,
+        parameters=parameters,
+        network=None,
+        expert=expert,
+        seed=seed,
+    )
+    variables = methods.get_method(trainer["method"]).trainable_variables(prior_model)
+    return prior_model, variable_names(variables)

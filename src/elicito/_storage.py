@@ -1,47 +1,180 @@
 """
-Saving an eliobj to a file, and reading it back
+Saving an eliobj to a netCDF file, and reading it back
+
+The file holds data only: the results, the panel, and the plain settings.
+The model, the targets, the priors and the optimizer are code. The user
+builds them again, and [`load`][elicito.elicit.load] puts the data into them.
 """
 
+import importlib.metadata
+import json
 import os
-import pickle
 from typing import Any, Optional
 
-import cloudpickle  # type: ignore
+import numpy as np
+import xarray as xr
 
-STORAGE_FORMAT = 2
-"""Format of a saved file. Format 1 holds TensorFlow objects (elicito 0.9)."""
+STORAGE_FORMAT = 3
+"""Format of a saved file: 1 and 2 are the pickles of elicito 0.9 and older."""
 
-OLD_FORMAT = (
-    "The file was saved by elicito 0.9 or older, which used TensorFlow. This"
-    " version cannot read it. Build the Elicit object again and fit it."
+SUFFIX = ".nc"
+
+HDF5_SIGNATURE = b"\x89HDF\r\n\x1a\n"
+
+HYPER_FIELDS = ("name", "lower", "upper", "constraint_name")
+"""Fields of a hyperparameter that give the meaning of its saved weight."""
+
+PLAIN_SETTINGS = ("seeds", "epochs", "B", "num_samples", "kappa")
+"""Settings of `Elicit` that are numbers. The file keeps them."""
+
+NOT_NETCDF = (
+    "The file is not a netCDF file of elicito 0.10 or newer. elicito 0.9 and"
+    " older saved a pickle, which this version cannot read. Build the Elicit"
+    " object again and fit it."
 )
 
 
-def save_as_pkl(obj: Any, save_dir: str) -> None:
+def path(eliobj: Any, name: Optional[str], file: Optional[str]) -> str:
     """
-    Save file as pickle.
+    Return the path of the file that [`save`][elicito._storage.save] writes
 
     Parameters
     ----------
-    obj
-        Variable that needs to be saved.
+    eliobj
+        Instance of the [`Elicit`][elicito.elicit.Elicit] class.
 
-    save_dir
-        Path indicating the file location.
+    name
+        Name of the file in ``./results/{method}/{name}_{seed}.nc``.
 
-    Examples
-    --------
-    >>> save_as_pkl(obj, "results/file.pkl")  # doctest: +SKIP
+    file
+        Path of the file, with or without ``.nc``.
 
+    Returns
+    -------
+    path :
+        path of the file, with ``.nc``
+
+    Raises
+    ------
+    AssertionError
+        ``name`` and ``file`` are both given, or both ``None``.
     """
-    # if directory does not exist, create it; a bare file name has none
-    directory = os.path.dirname(save_dir)
-    if directory:
-        os.makedirs(directory, exist_ok=True)
-    # save obj to location as pickle
-    serialized_obj = cloudpickle.dumps(obj)
-    with open(save_dir, "wb") as file:
-        pickle.dump(serialized_obj, file=file)
+    if (name is not None) and (file is None):
+        stem = name.removesuffix(SUFFIX)
+        method = eliobj.trainer["method"]
+        return f"./results/{method}/{stem}_{eliobj.trainer['seed']}{SUFFIX}"
+    if (file is not None) and (name is None):
+        return file.removesuffix(SUFFIX) + SUFFIX
+    msg = (
+        "Name and file cannot be both None or both specified. "
+        "Either one has to be None."
+    )
+    raise AssertionError(msg)
+
+
+def plain(value: Any) -> Any:
+    """Return a value that JSON writes: a tuple becomes a list"""
+    return json.loads(json.dumps(value))
+
+
+def priors(eliobj: Any) -> dict[str, Any]:
+    """
+    Return the priors of one ``eliobj`` as plain values, by parameter name
+
+    The saved weights fit only these priors: the family, the fixed values and
+    the constraints of the hyperparameters give them their meaning.
+
+    Parameters
+    ----------
+    eliobj
+        Instance of the [`Elicit`][elicito.elicit.Elicit] class.
+
+    Returns
+    -------
+    priors :
+        family name, hyperparameters, fixed values and constraint of each
+        parameter
+    """
+    described: dict[str, Any] = plain(
+        {
+            param["name"]: dict(
+                family=getattr(param["family"], "__name__", None),
+                hyperparameters={
+                    arg: {field: spec[field] for field in HYPER_FIELDS}
+                    for arg, spec in (param["hyperparams"] or {}).items()
+                },
+                fixed={
+                    arg: np.asarray(value).tolist()
+                    for arg, value in param["fixed"].items()
+                },
+                constraint=param["constraint_name"],
+            )
+            for param in eliobj.parameters
+        }
+    )
+    return described
+
+
+def describe(eliobj: Any) -> dict[str, Any]:
+    """
+    Return the facts of one ``eliobj`` that the file keeps besides its results
+
+    Parameters
+    ----------
+    eliobj
+        Instance of the [`Elicit`][elicito.elicit.Elicit] class.
+
+    Returns
+    -------
+    info :
+        method, priors, flow, plain settings, and the panel if one was fitted
+    """
+    info: dict[str, Any] = dict(
+        version=importlib.metadata.version("elicito"),
+        method=eliobj.trainer["method"],
+        priors=priors(eliobj),
+        network=plain(eliobj.network),
+        settings=plain({key: eliobj.settings[key] for key in PLAIN_SETTINGS}),
+        fitted=hasattr(eliobj, "results"),
+    )
+    if hasattr(eliobj, "panel"):
+        panel = eliobj.panel
+        info["panel"] = plain(
+            dict(experts=panel.experts, pool=panel.pool, tau=panel.tau)
+        )
+    return info
+
+
+def tree(eliobj: Any) -> xr.DataTree:
+    """
+    Return the data of one ``eliobj`` as one tree
+
+    Parameters
+    ----------
+    eliobj
+        Instance of the [`Elicit`][elicito.elicit.Elicit] class.
+
+    Returns
+    -------
+    tree :
+        the results of a fit at the root; the fit of each expert in
+        ``fits/{i}`` or the pooled fit in ``joint``; the facts of
+        [`describe`][elicito._storage.describe] in the attrs
+    """
+    root = eliobj.results.copy() if hasattr(eliobj, "results") else xr.DataTree()
+    if hasattr(eliobj, "panel"):
+        panel = eliobj.panel
+        if panel.fits is not None:
+            for i, name in enumerate(panel.experts):
+                root[f"fits/{i}"] = panel.fits[name].eliobj.results
+        if panel.joint is not None:
+            root["joint"] = panel.joint.eliobj.results
+    root.attrs = {
+        **root.attrs,
+        "elicito_format": STORAGE_FORMAT,
+        "elicito": json.dumps(describe(eliobj)),
+    }
+    return root
 
 
 def save(
@@ -51,21 +184,21 @@ def save(
     overwrite: bool = False,
 ) -> None:
     """
-    Save the eliobj as pickle.
+    Save the data of the eliobj as a netCDF file
 
     Parameters
     ----------
     eliobj
-        Instance of the :func:`elicit.elicit.Elicit` class.
+        Instance of the [`Elicit`][elicito.elicit.Elicit] class.
 
     name
-        Name of the saved .pkl file.
-        File is saved as ./results/{method}/{name}_{seed}.pkl
+        Name of the saved file.
+        File is saved as ./results/{method}/{name}_{seed}.nc
 
     file
-        Path to file, including file name,
-        e.g. file="res" (saved as res.pkl) or
-        file="method1/res" (saved as method1/res.pkl)
+        Path to file, with or without ``.nc``,
+        e.g. file="res" (saved as res.nc) or
+        file="method1/res" (saved as method1/res.nc)
 
     overwrite
         Whether to overwrite existing file.
@@ -76,101 +209,50 @@ def save(
         The file exists and ``overwrite`` is ``False``.
 
     """
-    # either name or file must be specified
-    if (name is not None) and (file is None):
-        if name.endswith(".pkl"):
-            name = name.removesuffix(".pkl")
-        # create saving path
-        path = f"./results/{eliobj.trainer['method']}/{name}_{eliobj.trainer['seed']}"
-    elif (file is not None) and (name is None):
-        # postprocess file to avoid file.pkl.pkl
-        if file.endswith(".pkl"):
-            file = file.removesuffix(".pkl")
-        path = file
-    else:
-        msg = (
-            "Name and file cannot be both None or both specified. "
-            "Either one has to be None."
-        )
-        raise AssertionError(msg)
-
-    if os.path.isfile(path + ".pkl") and not overwrite:
-        msg = (
-            f"The file '{path}.pkl' already exists. "
-            "Use overwrite=True to replace it."
-        )
+    target = path(eliobj, name, file)
+    if os.path.isfile(target) and not overwrite:
+        msg = f"The file '{target}' already exists. Use overwrite=True to replace it."
         raise FileExistsError(msg)
 
-    storage = record(eliobj)
-    storage["format"] = STORAGE_FORMAT
-    if hasattr(eliobj, "panel"):
-        panel = eliobj.panel
-        storage["panel"] = dict(
-            experts=panel.experts,
-            pool=panel.pool,
-            tau=panel.tau,
-            fits=None
-            if panel.fits is None
-            else {name: record(fit.eliobj) for name, fit in panel.fits.items()},
-            joint=None if panel.joint is None else record(panel.joint.eliobj),
-        )
+    # a bare file name has no directory
+    directory = os.path.dirname(target)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    tree(eliobj).to_netcdf(target, mode="w", engine="h5netcdf")
 
-    save_as_pkl(storage, path + ".pkl")
-
-    print(f"saved in: {path}.pkl")
+    print(f"saved in: {target}")
 
 
-def record(eliobj: Any) -> dict[str, Any]:
+def read(file: str) -> tuple[xr.DataTree, dict[str, Any]]:
     """
-    Return the inputs of one ``eliobj``, and its results if it was fitted
-
-    Parameters
-    ----------
-    eliobj
-        Instance of the [`Elicit`][elicito.elicit.Elicit] class.
-
-    Returns
-    -------
-    record :
-        the arguments that build the ``eliobj`` again, its answers, the
-        penalty of a pooled panel, and the results.
-
-    """
-    stored = dict(
-        model=eliobj.model,
-        parameters=eliobj.parameters,
-        targets=eliobj.targets,
-        expert=eliobj.expert,
-        settings=eliobj.settings,
-        penalty=eliobj.trainer.get("penalty"),
-    )
-    if hasattr(eliobj, "results"):
-        stored["results"] = eliobj.results
-    return stored
-
-
-def read_storage(file: str) -> dict[str, Any]:
-    """
-    Read the dictionary that [`save`][elicito._storage.save] stores
+    Read the tree and the facts that [`save`][elicito._storage.save] wrote
 
     Parameters
     ----------
     file
-        path where ``eliobj`` object is saved.
+        path of the saved file
 
     Returns
     -------
-    storage :
-        user inputs of the ``eliobj``, and its results if it was fitted.
+    tree :
+        the data, in memory; the root attrs no longer hold the facts
 
+    info :
+        the facts of [`describe`][elicito._storage.describe]
+
+    Raises
+    ------
+    ValueError
+        The file is not a netCDF file of elicito 0.10 or newer.
     """
     with open(file, "rb") as f:
-        obj_pickled = pickle.load(f)  # noqa: S301
-    try:
-        storage: dict[str, Any] = pickle.loads(obj_pickled)  # noqa: S301
-    except ModuleNotFoundError as exc:
-        # without TensorFlow, an old file fails while it is read
-        raise ValueError(OLD_FORMAT) from exc
-    if storage.get("format") != STORAGE_FORMAT:
-        raise ValueError(OLD_FORMAT)
-    return storage
+        if f.read(len(HDF5_SIGNATURE)) != HDF5_SIGNATURE:
+            raise ValueError(NOT_NETCDF)
+    with xr.open_datatree(file, engine="h5netcdf") as opened:
+        data = opened.load()
+    attrs = dict(data.attrs)
+    if attrs.pop("elicito_format", None) != STORAGE_FORMAT or "elicito" not in attrs:
+        raise ValueError(NOT_NETCDF)
+    info: dict[str, Any] = json.loads(attrs.pop("elicito"))
+    data.attrs = attrs
+    return data, info

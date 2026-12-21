@@ -9,10 +9,10 @@ from typing import Any, Optional, Union
 import jax
 import jax.numpy as jnp
 import numpy as np
+from scipy.stats import qmc
 
 from elicito import models
 from elicito._progress import ProgressTable
-from elicito.exceptions import MissingOptionalDependencyError
 from elicito.initializers._base import InitResult, _check_box, _select_candidate
 from elicito.losses import total_loss
 from elicito.optimizers import sgd
@@ -171,12 +171,6 @@ def uniform_samples(  # noqa: PLR0913, PLR0912, PLR0915
     if method not in ["sobol", "lhs", "random"]:
         msg = "Unsupported method. Choose from 'sobol', 'lhs', or 'random'."
         raise ValueError(msg)
-
-    if method in ("sobol", "lhs"):
-        try:
-            from scipy.stats import qmc
-        except ImportError as exc:
-            raise MissingOptionalDependencyError("scipy", requirement="scipy") from exc
 
     # counter number of hyperparameters
     n_hypparam = 0
