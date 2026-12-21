@@ -146,8 +146,11 @@ def _inc_subtensor(op: Any, x: Any, y: Any, *idx: Any) -> Any:
     return at.add(y)
 
 
-def _argsort(op: Any, x: Any, axis: Any) -> Any:
+def _argsort(op: Any, x: Any, axis: Any = None) -> Any:
     """Sort along a constant axis"""
+    # since pytensor 3.3.8 the axis is a property of the op, not an input
+    if axis is None:
+        axis = op.axis
     if not _is_static(axis):
         msg = "The adapter supports ArgSortOp along a constant axis only."
         raise NotImplementedError(msg)
