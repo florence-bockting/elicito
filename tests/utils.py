@@ -8,11 +8,8 @@ import jax.numpy as jnp
 import numpy as np
 import numpyro.distributions as dist
 import optax
-import pytest
 
 import elicito as el
-
-scipy = pytest.importorskip("scipy")
 
 
 # numeric, standardized predictor

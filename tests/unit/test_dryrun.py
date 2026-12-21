@@ -1,6 +1,5 @@
 import numpy as np
 import numpyro.distributions as dist
-import pytest
 
 import elicito as el
 from elicito import _settings
@@ -39,7 +38,6 @@ initializer = el.initializer(
 
 
 def test_dryrun():
-    pytest.importorskip("scipy")
     res_dry = el.elicit._dry_run(
         model, parameters, targets, trainer, initializer, network=None
     )

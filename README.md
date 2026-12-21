@@ -124,9 +124,6 @@ Additional dependencies can be installed using
     # To add plotting dependencies
     pip install 'elicito[plots]'
 
-    # To add scipy dependency
-    pip install 'elicito[scipy]'
-
     # To add the PyMC adapter
     pip install 'elicito[pymc]'
     ```

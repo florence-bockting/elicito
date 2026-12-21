@@ -3,7 +3,6 @@ from functools import partial
 import jax.numpy as jnp
 import numpyro.distributions as dist
 import optax
-import pytest
 
 import elicito as el
 
@@ -75,8 +74,6 @@ def parametric_eliobj():
 
 
 def test_parametric_prior():
-    pytest.importorskip("scipy")
-
     eliobj = parametric_eliobj()
     eliobj.fit(EXPERT)
 
@@ -84,8 +81,6 @@ def test_parametric_prior():
 
 
 def test_invertible_network():
-    pytest.importorskip("scipy")
-
     eliobj_deep = parametric_eliobj()
     eliobj_deep.update(
         parameters={

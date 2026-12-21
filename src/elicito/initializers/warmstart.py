@@ -7,8 +7,8 @@ from collections.abc import Callable
 from typing import Any
 
 import numpy as np
+from scipy.optimize import minimize
 
-from elicito.exceptions import MissingOptionalDependencyError
 from elicito.initializers._search import _SearchStart
 from elicito.optimizers import search
 from elicito.optimizers.search import (
@@ -113,22 +113,12 @@ def warm_start(  # noqa: PLR0913
     seed
         Seed used for the forward simulation.
 
-    Raises
-    ------
-    MissingOptionalDependencyError
-        ``scipy`` is required for the search.
-
     Returns
     -------
     hyperparams :
         One value per hyperparameter, on the unconstrained scale.
 
     """
-    try:
-        from scipy.optimize import minimize
-    except ImportError as exc:
-        raise MissingOptionalDependencyError("warm_start", requirement="scipy") from exc
-
     names = hyper_names(parameters)
     search_trainer = dict(trainer)
     search_trainer["num_samples"] = max(

@@ -18,6 +18,7 @@ dependencies = [
     "numpyro >= 0.22.0",
     "optax >= 0.2.9",
     "rich >= 13.0",
+    "scipy >= 1.15",
     "xarray>=2025.9.0",
 ]
 readme = "README.md"
@@ -51,16 +52,12 @@ plots = [
     "matplotlib>=3.7.1",
     "arviz_stats>=0.6.0",
 ]
-scipy = [
-    "scipy>=1.14.0"
-]
 pymc = [
     "pymc>=6.3.2; python_version >= '3.12'"
 ]
 
 full = [
     "elicito[plots]",
-    "elicito[scipy]",
     "elicito[pymc]",
 ]
 

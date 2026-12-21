@@ -8,14 +8,11 @@ import jax.numpy as jnp
 import numpy as np
 import numpyro.distributions as dist
 import optax
-import pytest
 
 import elicito as el
 
 
 def test_integration_initialization():
-    pytest.importorskip("scipy")
-
     # numeric, standardized predictor
     def std_predictor(N, quantiles):
         X = np.arange(N, dtype=np.float32)
