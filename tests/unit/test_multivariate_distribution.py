@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import jax.numpy as jnp
 import numpy as np
 import numpyro.distributions as dist
@@ -122,3 +124,10 @@ def test_trainable_variables_multivariate_normal(param):
     assert trainable.keys() == {"mus", "cov_matrix"}
     np.testing.assert_allclose(trainable["mus"], init["mus"])
     np.testing.assert_allclose(trainable["cov_matrix"], init["cov_matrix"])
+
+
+def test_new_history_keeps_a_vector_hyperparameter(param):
+    mus = jnp.array([0.5, 0.3, 0.1])
+    prior_model = SimpleNamespace(init_priors={"mus": mus, "cov_matrix": jnp.eye(dim)})
+    history = get_method("parametric_prior").new_history(prior_model, param)
+    np.testing.assert_allclose(history["mus"][0], mus)

@@ -83,10 +83,15 @@ class ParametricPrior:
         """Create the per-epoch record, seeded with the initial values."""
         constraints = _constraints(parameters)
         self._constraints = constraints
-        return {
-            name: [float(constraints[name](value))]
-            for name, value in prior_model.init_priors.items()
-        }
+        history: dict[str, Any] = {name: [] for name in prior_model.init_priors}
+        store_record(
+            history,
+            {
+                name: constraints[name](value)
+                for name, value in prior_model.init_priors.items()
+            },
+        )
+        return history
 
     def epoch_record(
         self, prior_sim: Any, trainable_vars: Any, parameters: list[Parameter]
