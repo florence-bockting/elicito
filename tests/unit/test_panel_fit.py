@@ -260,3 +260,21 @@ def test_a_fitted_panel_refits_only_with_overwrite():
 
     assert eliobj.panel is second
     assert first is not second
+
+
+def test_the_population_prior_keeps_a_fixed_argument():
+    parameters = {"beta0": el.prior(dist.Normal, loc="mu0", scale=0.1)}
+    eliobj = el.Elicit(
+        _model,
+        TARGETS,
+        parameters,
+        pool="complete",
+        epochs=2,
+        B=4,
+        num_samples=100,
+        verbose=False,
+        dry_run=False,
+    )
+    draws = eliobj.fit(EXPERTS).population_prior(num_samples=20_000)["beta0"]
+
+    assert float(draws.std()) == pytest.approx(0.1, rel=0.05)

@@ -471,7 +471,7 @@ class Panel:
         }
         draws = {}
         for i, par in enumerate(self._parameters):
-            kwargs = {}
+            kwargs = dict(par.get("fixed") or {})
             for key, hyp in par["hyperparams"].items():
                 value = jnp.asarray(values[hyp["name"]], jnp.float32)
                 if hyp["name"] in offsets:
