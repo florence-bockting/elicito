@@ -206,6 +206,17 @@ def test_shared_hyperparameter(eliobj):
         assert eliobj.parameters[i].hyperparams["scale"]["name"] == "sigma0"
 
 
+def test_a_shared_hyperparameter_needs_one_constraint(eliobj):
+    shared = el.hyper("s", shared=True)
+    with pytest.raises(ValueError, match=r"(?s)\['s'\].*constraints"):
+        eliobj.update(
+            parameters={
+                "b0": el.prior(dist.Normal, loc=shared, scale="sigma0"),
+                "b1": el.prior(dist.Normal, loc="mu1", scale=shared),
+            }
+        )
+
+
 def test_initializer_setup(eliobj):
     # correct; hyperparameter names match
     eliobj.update(

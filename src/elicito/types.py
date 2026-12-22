@@ -50,7 +50,7 @@ class Parameter(dict[str, Any]):
         self.hyperparams: dict[str, Hyper] | None = hyperparams
         self.constraint_name: str = constraint_name
         self.constraint: Callable[[float], float] = constraint
-        self.fixed: dict[str, Any] = {} if fixed is None else fixed
+        self.fixed: dict[str, Any] = self["fixed"]
 
     def __str__(self) -> str:
         """Return a readable summary of the object."""

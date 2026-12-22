@@ -206,3 +206,22 @@ class ParametricPrior:
                 "Have you forgot to set shared=True?"
             )
             raise ValueError(msg)
+
+        _check_one_constraint(parameters)
+
+
+def _check_one_constraint(parameters: list[Parameter]) -> None:
+    """Raise if a shared hyperparameter has two constraints"""
+    # one learned value has one transform, whichever prior reads it
+    transforms: dict[str, set[str]] = {}
+    for param in parameters:
+        for hyp in param["hyperparams"].values():
+            transforms.setdefault(hyp["name"], set()).add(hyp["constraint_name"])
+    conflict = sorted(name for name, found in transforms.items() if len(found) > 1)
+    if conflict:
+        msg = (
+            f"The shared hyperparameters {conflict} have different "
+            "constraints in different priors. Give each one the same "
+            "bounds everywhere, with el.hyper(name, lower=..., upper=...)."
+        )
+        raise ValueError(msg)

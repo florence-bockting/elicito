@@ -51,8 +51,14 @@ def check_model(model: Callable[..., Any], parameter_names: list[str]) -> None:
             f"instance of a class with __call__. Got {model!r}."
         )
         raise TypeError(msg)
+    if "key" in parameter_names:
+        msg = (
+            "A parameter cannot be named 'key': elicito passes the JAX PRNG "
+            "key of each draw under this name. Rename the parameter."
+        )
+        raise ValueError(msg)
     params = inspect.signature(model).parameters
-    if "seed" in params:
+    if "seed" in params and "seed" not in parameter_names:
         msg = (
             "The model takes the argument 'seed'. Name it 'key': elicito "
             "passes a JAX PRNG key for each draw."
@@ -73,6 +79,18 @@ def check_model(model: Callable[..., Any], parameter_names: list[str]) -> None:
         msg = (
             f"The model arguments {unknown} match no parameter. Name them "
             "after the parameters, or bind data with functools.partial."
+        )
+        raise ValueError(msg)
+    # elicito passes the parameters and the key by name
+    positional_only = [
+        name
+        for name, p in params.items()
+        if p.kind is p.POSITIONAL_ONLY and (name == "key" or name in parameter_names)
+    ]
+    if positional_only:
+        msg = (
+            f"The model arguments {positional_only} are positional-only. "
+            "elicito passes them by name: remove the '/' from the signature."
         )
         raise ValueError(msg)
     takes_any = any(p.kind is p.VAR_KEYWORD for p in params.values())

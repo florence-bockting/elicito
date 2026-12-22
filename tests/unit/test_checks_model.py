@@ -49,6 +49,29 @@ def test_check_model_points_from_seed_to_key():
         check_model(WithSeed(), NAMES)
 
 
+def test_check_model_accepts_a_parameter_named_seed():
+    def model(beta0, seed, *, key):
+        return dict(beta0=beta0)
+
+    check_model(model, ["beta0", "seed"])
+
+
+def test_check_model_rejects_a_parameter_named_key():
+    def model(beta0, key):
+        return dict(beta0=beta0)
+
+    with pytest.raises(ValueError, match="parameter cannot be named 'key'"):
+        check_model(model, ["beta0", "key"])
+
+
+def test_check_model_rejects_a_positional_only_argument():
+    def model(beta0, /, sigma, *, key):
+        return dict(beta0=beta0)
+
+    with pytest.raises(ValueError, match=r"(?s)\['beta0'\].*positional-only"):
+        check_model(model, NAMES)
+
+
 def test_check_model_rejects_an_argument_without_a_parameter():
     with pytest.raises(ValueError, match=r"\['sigma'\] match no parameter"):
         check_model(Model(), ["beta0"])

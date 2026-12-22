@@ -86,6 +86,16 @@ def _infer(family: Any, arg: str, hyp: Hyper) -> Hyper:
             "lower=..., upper=...)."
         )
         raise ValueError(msg)  # noqa: TRY004
+    # a vector of bounded values keeps its bounds on the base constraint
+    while isinstance(constraint, constraints.independent):
+        constraint = constraint.base_constraint
+    if isinstance(constraint, type(constraints.simplex)):
+        msg = (
+            f"'{arg}' of {family.__name__} lies on the simplex, which elicito "
+            "cannot learn. Learn the logits instead, for example with "
+            "dist.CategoricalLogits."
+        )
+        raise ValueError(msg)  # noqa: TRY004
     lower = float(getattr(constraint, "lower_bound", -INF))
     upper = float(getattr(constraint, "upper_bound", INF))
     transform, name = _transform(lower, upper)

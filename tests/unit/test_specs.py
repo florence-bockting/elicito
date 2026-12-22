@@ -12,6 +12,7 @@ import pytest
 
 import elicito as el
 from elicito.specs import Dtype, VariableType, _name_priors, hyper, prior
+from elicito.types import Parameter
 
 INF = float("inf")
 
@@ -207,3 +208,33 @@ def test_flow_has_the_defaults_of_the_tutorials():
 def test_flow_rejects_an_option_below_one(option):
     with pytest.raises(ValueError, match=f"'{option}'"):
         el.flow(**{option: 0})
+
+
+def test_the_fixed_attribute_is_the_fixed_entry():
+    param = Parameter("beta0", None, None, "identity", lambda x: x)
+    param.fixed["scale"] = 2.0
+
+    assert param["fixed"] == {"scale": 2.0}
+
+
+def test_a_hyperparameter_on_the_simplex_raises():
+    with pytest.raises(ValueError, match="(?s)simplex.*logits"):
+        _name_priors(
+            {
+                "k": el.prior(
+                    dist.CategoricalProbs, probs=el.hyper("p", vtype="array", dim=3)
+                )
+            }
+        )
+
+
+def test_a_vector_of_positive_values_takes_the_softplus():
+    [param] = _name_priors(
+        {
+            "w": el.prior(
+                dist.Dirichlet, concentration=el.hyper("a", vtype="array", dim=3)
+            )
+        }
+    )
+
+    assert param["hyperparams"]["concentration"]["constraint_name"] == "softplusL"
