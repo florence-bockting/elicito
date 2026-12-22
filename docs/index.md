@@ -67,7 +67,7 @@ The main arguments of `Elicit`:
 + `network`: the normalizing flow of a joint, non-parametric prior. Without a
   network, `elicito` learns one parametric prior for each parameter.
 + `optimizer`: `"auto"` (CMA-ES for parametric priors, Adam for a deep prior),
-  `"cmaes"`, `"adam"`, or a `tf.keras` optimizer.
+  `"cmaes"`, `"adam"`, or an optax optimizer, such as `optax.adam(0.05)`.
 + `initializer`: the start values of the hyperparameters for gradient descent.
 + `seeds`, `epochs`, `B`, `num_samples`: the replications, the length of the
   training, the batch size and the number of prior samples.

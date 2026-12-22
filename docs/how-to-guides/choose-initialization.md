@@ -28,7 +28,7 @@ init = el.initializer(hyperparams=dict(mu0=1.0, sigma0=2.0))
 Sample a box around the region, and start from the best candidate.
 The box is on the unconstrained scale.
 A hyperparameter without bounds, such as a mean, keeps its value.
-A scale is the softplus of its value: a box around 0 gives scales near 0.7.
+A scale with only a lower bound of 0 is the softplus of its value: a box around 0 gives scales near 0.7.
 `method` sets how the candidates are drawn: `"sobol"`, `"lhs"` or `"random"`.
 `iterations` is the number of candidates (default 32).
 
