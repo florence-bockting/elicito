@@ -217,6 +217,31 @@ def test_a_shared_hyperparameter_needs_one_constraint(eliobj):
         )
 
 
+def test_a_shared_hyperparameter_needs_one_bound(eliobj):
+    with pytest.raises(ValueError, match=r"(?s)\['s'\].*constraints"):
+        eliobj.update(
+            parameters={
+                "b0": el.prior(
+                    dist.Normal, loc="mu0", scale=el.hyper("s", lower=0.0, shared=True)
+                ),
+                "b1": el.prior(
+                    dist.Normal, loc="mu1", scale=el.hyper("s", lower=1.0, shared=True)
+                ),
+            }
+        )
+
+
+def test_a_shared_hyperparameter_takes_a_bound_from_the_family(eliobj):
+    eliobj.update(
+        parameters={
+            "b0": el.prior(
+                dist.Normal, loc="mu0", scale=el.hyper("s", lower=0.0, shared=True)
+            ),
+            "b1": el.prior(dist.HalfNormal, scale=el.hyper("s", shared=True)),
+        }
+    )
+
+
 def test_initializer_setup(eliobj):
     # correct; hyperparameter names match
     eliobj.update(

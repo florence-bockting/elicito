@@ -212,12 +212,16 @@ class ParametricPrior:
 
 def _check_one_constraint(parameters: list[Parameter]) -> None:
     """Raise if a shared hyperparameter has two constraints"""
-    # one learned value has one transform, whichever prior reads it
-    transforms: dict[str, set[str]] = {}
+    # one learned value has one transform, whichever prior reads it. The name
+    # of a transform omits its bounds, so compare the NumPyro transforms.
+    first: dict[str, Any] = {}
+    conflict: list[str] = []
     for param in parameters:
         for hyp in param["hyperparams"].values():
-            transforms.setdefault(hyp["name"], set()).add(hyp["constraint_name"])
-    conflict = sorted(name for name, found in transforms.items() if len(found) > 1)
+            name = hyp["name"]
+            first.setdefault(name, hyp["constraint"])
+            if first[name] != hyp["constraint"] and name not in conflict:
+                conflict.append(name)
     if conflict:
         msg = (
             f"The shared hyperparameters {conflict} have different "
