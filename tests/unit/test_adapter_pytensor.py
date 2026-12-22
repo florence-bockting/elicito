@@ -153,6 +153,17 @@ def test_an_rv_draws_again_in_each_draw_under_vmap():
 COV = np.array([[1.0, 0.6], [0.6, 2.0]])
 
 
+def _seeded_eval(out):
+    """Evaluate a PyTensor graph with seeded generators, so the reference repeats"""
+    from pytensor.graph.traversal import ancestors
+    from pytensor.tensor.random.type import RandomGeneratorType
+
+    for var in ancestors([out]):
+        if isinstance(var.type, RandomGeneratorType):
+            var.set_value(np.random.default_rng(0))
+    return out.eval()
+
+
 @pytest.mark.parametrize(
     "build",
     [
@@ -178,7 +189,7 @@ def test_multivariate_rv_matches_pytensor(build):
     """mean and covariance of 20000 draws, with the event axis last"""
     out = build((20000,))
     [value] = translate([out], [])([], KEY)
-    expected = out.eval()
+    expected = _seeded_eval(out)
     assert value.shape == expected.shape
     value = np.asarray(value, dtype=float)
     np.testing.assert_allclose(value.mean(0), expected.mean(0), atol=0.06)
