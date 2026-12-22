@@ -676,7 +676,9 @@ class Elicit:
             if B is not None:
                 trainer["B"] = B
 
-            prior_model = self._learned_prior_model(i, trainer, run_seed)
+            # the build seed sets the static permutations of a flow, so it
+            # stays the seed of the replication; `seed` changes the draws only
+            prior_model = self._learned_prior_model(i, trainer, int(replication_seed))
 
             (elicits, prior_sim, model_sim, target_quants) = models.simulate_and_elicit(
                 prior_model=prior_model,

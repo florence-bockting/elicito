@@ -124,6 +124,21 @@ def test_a_loaded_fit_draws_the_same_samples(method, request, tmp_path):
     assert_same_samples(loaded, Fit(eliobj))
 
 
+def test_sample_with_a_seed_rebuilds_the_flow_of_the_replication(deep, monkeypatch):
+    """The permutations of a flow come from its build seed, not from the weights"""
+    build_seeds = []
+    original = el.Elicit._prior_model
+
+    def spy(self, trainer, seed):
+        build_seeds.append(seed)
+        return original(self, trainer, seed)
+
+    monkeypatch.setattr(el.Elicit, "_prior_model", spy)
+    deep.sample(seed=7)
+
+    assert build_seeds == [0]
+
+
 def test_a_loaded_fit_has_the_same_hyperparameters(parametric, tmp_path):
     loaded = save_and_load(parametric, build(), tmp_path)
 
