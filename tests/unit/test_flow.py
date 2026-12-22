@@ -179,3 +179,10 @@ def test_check_needs_a_network():
 def test_check_rejects_an_initializer():
     with pytest.raises(ValueError, match="initializer=None"):
         METHOD.check(deep_prior().parameters, el.flow(), el.initializer())
+
+
+def test_check_rejects_a_single_parameter():
+    """A coupling layer conditions one half on the other; one value has no other"""
+    parameters = _name_priors({"beta0": el.prior()})
+    with pytest.raises(ValueError, match="at least two parameters"):
+        METHOD.check(parameters, el.flow(), None)

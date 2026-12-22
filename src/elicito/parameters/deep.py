@@ -117,6 +117,14 @@ class DeepPrior:
         if network is None:
             msg = "A deep prior needs a network."
             raise ValueError(msg)
+        # a coupling layer transforms one half of the values given the other;
+        # with one value, the flow is affine and the prior stays Gaussian
+        if len(parameters) < 2:  # noqa: PLR2004
+            msg = (
+                "A deep prior needs at least two parameters. For one "
+                "parameter, use a parametric prior with el.prior(family, ...)."
+            )
+            raise ValueError(msg)
         if initializer is not None:
             msg = (
                 "A network learns a deep prior, which uses no initializer. "
