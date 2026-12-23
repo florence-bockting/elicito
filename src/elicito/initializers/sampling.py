@@ -6,6 +6,7 @@ import logging
 from collections.abc import Callable, Iterable
 from typing import Any, Optional, Union
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -379,7 +380,7 @@ def init_runs(  # noqa: PLR0913
             warmup_trainer["epochs"] = warmup_epochs
             warmup_trainer["progress"] = 0
 
-            history, _ = sgd.sgd_training(
+            history, results = sgd.sgd_training(
                 expert_elicited_statistics=expert_elicited_statistics,
                 prior_model_init=prior_model,
                 trainer=warmup_trainer,
@@ -390,6 +391,12 @@ def init_runs(  # noqa: PLR0913
                 seed=seed_copy,
                 progress=0,
             )
+            # the training returns new values; it does not change `prior_model`
+            learned = {
+                name: jnp.asarray(value)
+                for name, value in results["learned_weights"].items()
+            }
+            prior_model = eqx.tree_at(lambda p: p.init_priors, prior_model, learned)
             # sgd_training stores a scalar; the epoch-0 branch and
             # _outputs.create_init_group both expect shape (1,)
             loss = jnp.reshape(history["loss"][-1], (1,))

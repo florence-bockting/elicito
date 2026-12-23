@@ -15,6 +15,7 @@ from elicito.initializers.methods import get_init_method, resolve_init_method
 from elicito.initializers.sampling import init_runs, uniform_samples
 from elicito.initializers.warmstart import warm_start
 from elicito.optimizers import cmaes, search
+from elicito.optimizers.sgd import sgd_training
 from elicito.parameters._base import hyperparameter_values
 from elicito.specs import _name_priors
 from elicito.utils import get_expert_data
@@ -189,6 +190,30 @@ def test_warmup_epochs_change_the_candidate_loss():
     at_start, *_ = candidates(box_initializer())
     warmed, *_ = candidates(box_initializer(warmup_epochs=5))
     assert float(np.squeeze(warmed[0])) != pytest.approx(float(np.squeeze(at_start[0])))
+
+
+def test_a_warmed_candidate_keeps_its_trained_values():
+    """The returned values are those that the score describes"""
+    initializer = box_initializer(iterations=2, warmup_epochs=5)
+    _, models, drawn = candidates(initializer)
+    _, untrained, _ = candidates(box_initializer(iterations=2))
+
+    for i, prior_model in enumerate(models):
+        _, results = sgd_training(
+            expert_elicited_statistics=expert_data(),
+            prior_model_init=untrained[i],
+            trainer=trainer(epochs=5),
+            optimizer=dict(optimizer=optax.adam(0.1)),
+            model=model,
+            targets=TARGETS,
+            parameters=PARAMETERS,
+            seed=i + 1,
+            progress=0,
+        )
+        for name in NAMES:
+            value = float(prior_model.init_priors[name])
+            assert value == pytest.approx(float(results["learned_weights"][name]))
+            assert value != pytest.approx(float(drawn[name][i]))
 
 
 def exact_initializer():
