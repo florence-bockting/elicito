@@ -349,6 +349,8 @@ def prior(
         constraint_name=constraint_name,
         constraint=transform,
         fixed=fixed,
+        lower=float(lower),
+        upper=float(upper),
     )
 
 

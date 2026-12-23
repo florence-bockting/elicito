@@ -36,6 +36,8 @@ class Parameter(dict[str, Any]):
         constraint_name: str,
         constraint: Callable[[float], float],
         fixed: dict[str, Any] | None = None,
+        lower: float = float("-inf"),
+        upper: float = float("inf"),
     ):
         super().__init__(
             name=name,
@@ -44,6 +46,8 @@ class Parameter(dict[str, Any]):
             constraint_name=constraint_name,
             constraint=constraint,
             fixed={} if fixed is None else fixed,
+            lower=lower,
+            upper=upper,
         )
         self.name: str = name
         self.family: Any = family
@@ -51,6 +55,8 @@ class Parameter(dict[str, Any]):
         self.constraint_name: str = constraint_name
         self.constraint: Callable[[float], float] = constraint
         self.fixed: dict[str, Any] = self["fixed"]
+        self.lower: float = lower
+        self.upper: float = upper
 
     def __str__(self) -> str:
         """Return a readable summary of the object."""

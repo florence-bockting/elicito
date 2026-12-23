@@ -97,8 +97,8 @@ def priors(eliobj: Any) -> dict[str, Any]:
     Returns
     -------
     priors :
-        family name, hyperparameters, fixed values and constraint of each
-        parameter
+        family name, hyperparameters, fixed values, constraint and bounds of
+        each parameter
     """
     described: dict[str, Any] = plain(
         {
@@ -113,6 +113,8 @@ def priors(eliobj: Any) -> dict[str, Any]:
                     for arg, value in param["fixed"].items()
                 },
                 constraint=param["constraint_name"],
+                lower=param["lower"],
+                upper=param["upper"],
             )
             for param in eliobj.parameters
         }

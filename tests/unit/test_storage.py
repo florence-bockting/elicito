@@ -321,6 +321,12 @@ def test_a_fit_with_a_callable_output_and_select_loads_again(tmp_path):
     assert_same_samples(loaded, eliobj)
 
 
+def test_load_rejects_a_deep_prior_with_another_bound(deep, tmp_path):
+    """Both bounds use a transform of the same name"""
+    with pytest.raises(ValueError, match="sigma"):
+        save_and_load(deep, build(deep=True, lower=5.0), tmp_path)
+
+
 def test_load_names_the_format_of_a_file_it_cannot_read(
     parametric, tmp_path, monkeypatch
 ):
