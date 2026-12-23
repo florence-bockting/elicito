@@ -246,6 +246,46 @@ def test_exact_values_are_on_the_constrained_scale():
     assert {k: float(v) for k, v in values.items()} == pytest.approx(expected)
 
 
+def build(prior, **exact):
+    def one_model(b, *, key):
+        return dict(y=b)
+
+    return el.Elicit(
+        one_model,
+        [el.quantiles("y", probs=(0.5,))],
+        {"b": prior},
+        optimizer="adam",
+        initializer=el.initializer(hyperparams=exact),
+        verbose=False,
+    )
+
+
+def test_exact_values_need_every_hyperparameter():
+    with pytest.raises(ValueError, match=r"no initial value.*\['s'\]"):
+        build(el.prior(dist.Normal, loc="m", scale="s"), m=0.0)
+
+
+UNSUPPORTED = {
+    "vector": el.prior(
+        dist.Dirichlet, concentration=el.hyper("h", vtype="array", dim=3)
+    ),
+    "covariance as a type": el.prior(
+        dist.MultivariateNormal,
+        loc=0.0,
+        scale_tril=el.hyper("h", vtype="cov2tril", dim=3),
+    ),
+    "covariance as a name": el.prior(
+        dist.MultivariateNormal, loc=jnp.zeros(3), covariance_matrix="h"
+    ),
+}
+
+
+@pytest.mark.parametrize("prior", UNSUPPORTED.values(), ids=list(UNSUPPORTED))
+def test_elicit_rejects_a_vector_or_matrix_hyperparameter(prior):
+    with pytest.raises(ValueError, match=r"\['h'\].*vectors or matrices"):
+        build(prior, h=1.0)
+
+
 def test_the_dry_run_slice_of_exact_values_is_on_the_constrained_scale():
     initializer = exact_initializer()
     raw = resolve_init_method(initializer).dry_run_slice(

@@ -193,7 +193,9 @@ def hyper(  # noqa: PLR0913
     vtype
         Hyperparameter type. Either "real", "array",
         "cov" or "cov2tril" (lower triangular of
-        covariance matrix realised via cholesky(cov))
+        covariance matrix realised via cholesky(cov)).
+        [`Elicit`][elicito.elicit.Elicit] learns only "real"
+        hyperparameters, and rejects the other types.
 
     dim
         Dimensionality of variable.

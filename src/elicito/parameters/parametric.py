@@ -14,6 +14,7 @@ from elicito.types import (
     NFDict,
     Parameter,
     PriorMethods,
+    VariableType,
 )
 
 
@@ -172,6 +173,8 @@ class ParametricPrior:
                     for key in parameters[i]["hyperparams"].keys()
                 ]
             )
+        _check_scalar(parameters)
+
         # flatten nested list
         hyp_names_flat = sum(hyp_names, [])  # noqa: RUF017
         hyp_shared_flat = sum(hyp_shared, [])  # noqa: RUF017
@@ -187,6 +190,13 @@ class ParametricPrior:
                         "section. Have you misspelled the name?"
                     )
                     raise ValueError(msg)
+            missing = sorted(set(hyp_names_flat) - set(hyperparams))
+            if missing:
+                msg = (
+                    f"There is no initial value for the hyperparameters {missing}. "
+                    "Exact values need one value for each hyperparameter."
+                )
+                raise ValueError(msg)
 
         seen = []
         duplicate = []
@@ -208,6 +218,26 @@ class ParametricPrior:
             raise ValueError(msg)
 
         _check_one_constraint(parameters)
+
+
+def _check_scalar(parameters: list[Parameter]) -> None:
+    """Raise if a hyperparameter is a vector or a matrix"""
+    unsupported: list[str] = []
+    for param in parameters:
+        support = getattr(param["family"], "arg_constraints", {})
+        for arg, hyp in param["hyperparams"].items():
+            # a scalar can stand for a vector, such as one `loc` for each
+            # dimension, but not for a matrix
+            is_matrix = getattr(support.get(arg), "event_dim", 0) > 1
+            if hyp["vtype"].vtype != VariableType.real or is_matrix:
+                unsupported.append(hyp["name"])
+    if unsupported:
+        msg = (
+            f"The hyperparameters {unsupported} are vectors or matrices. "
+            "elicito learns scalar hyperparameters only. Give the argument of "
+            "the family a fixed value instead."
+        )
+        raise ValueError(msg)
 
 
 def _check_one_constraint(parameters: list[Parameter]) -> None:
