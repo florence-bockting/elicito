@@ -186,6 +186,12 @@ def test_a_candidate_whose_draws_overflow_gets_a_nan_loss(monkeypatch):
     assert np.all(np.isfinite(np.asarray(losses, dtype=np.float64)))
 
 
+def test_a_warmed_candidate_whose_draws_overflow_gets_a_nan_loss():
+    initializer = box_initializer(iterations=2, warmup_epochs=2)
+    losses, *_ = candidates(initializer, overflow_model)
+    assert np.all(np.isnan(np.asarray(losses, dtype=np.float64)))
+
+
 def test_warmup_epochs_change_the_candidate_loss():
     at_start, *_ = candidates(box_initializer())
     warmed, *_ = candidates(box_initializer(warmup_epochs=5))

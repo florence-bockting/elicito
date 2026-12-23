@@ -400,6 +400,7 @@ def init_runs(  # noqa: PLR0913
             # sgd_training stores a scalar; the epoch-0 branch and
             # _outputs.create_init_group both expect shape (1,)
             loss = jnp.reshape(history["loss"][-1], (1,))
+            target_quantities = results["target_quantities"]
         else:
             # simulate from priors and generative model and compute the
             # elicited statistics corresponding to the initial hyperparameters
@@ -417,11 +418,11 @@ def init_runs(  # noqa: PLR0913
                 targets=targets,
             )
 
-            # A quantile query hides an overflow: the 95% quantile of a sample
-            # with a few infinite draws is still finite. A candidate that
-            # overflows must not be selected, so mark it as failed here.
-            if not models.all_finite(target_quantities):
-                loss = jnp.full_like(loss, jnp.nan)
+        # A quantile query hides an overflow: the 95% quantile of a sample
+        # with a few infinite draws is still finite. A candidate that
+        # overflows must not be selected, so mark it as failed here.
+        if not models.all_finite(target_quantities):
+            loss = jnp.full_like(loss, jnp.nan)
         # save loss value, initial hyperparameter values and initialized prior
         # model for each run
         init_var_list.append(prior_model)
