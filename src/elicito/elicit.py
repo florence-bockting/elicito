@@ -1144,23 +1144,26 @@ def _attach(eliobj: Elicit, results: Any) -> Elicit:
     return eliobj
 
 
-def _check_priors(eliobj: Elicit, info: dict[str, Any]) -> None:
-    """Raise if the priors or the flow of the eliobj differ from the saved ones"""
-    current = _storage.priors(eliobj)
-    stored = info["priors"]
-    differ = sorted(
-        name
-        for name in set(current) | set(stored)
-        if current.get(name) != stored.get(name)
-    )
-    if differ:
-        msg = (
-            f"The saved results do not fit the eliobj. The priors of {differ}"
-            f" differ: the file has {[stored.get(n) for n in differ]}, the eliobj"
-            f" has {[current.get(n) for n in differ]}. Build the eliobj with the"
-            " priors of the saved fit."
+def _check_specs(eliobj: Elicit, info: dict[str, Any]) -> None:
+    """Raise if the priors, targets or flow of the eliobj differ from the saved ones"""
+    for kind, current in (
+        ("priors", _storage.priors(eliobj)),
+        ("targets", _storage.targets(eliobj)),
+    ):
+        stored = info[kind]
+        differ = sorted(
+            name
+            for name in set(current) | set(stored)
+            if current.get(name) != stored.get(name)
         )
-        raise ValueError(msg)
+        if differ:
+            msg = (
+                f"The saved results do not fit the eliobj. The {kind} {differ}"
+                f" differ: the file has {[stored.get(n) for n in differ]}, the eliobj"
+                f" has {[current.get(n) for n in differ]}. Build the eliobj with the"
+                f" {kind} of the saved fit."
+            )
+            raise ValueError(msg)
     network = _storage.plain(eliobj.network)
     if network != info["network"]:
         msg = (
@@ -1240,7 +1243,9 @@ def load(file: str, eliobj: Elicit) -> "Elicit | Fit | Panel":
     ------
     ValueError
         The file is not a netCDF file of elicito 0.10 or newer, or the saved
-        results do not fit the priors, the method or the pool of ``eliobj``.
+        results do not fit the priors, the targets, the method or the pool of
+        ``eliobj``. The code of the model, and of a callable in a target,
+        cannot be checked.
 
     Warns
     -----
@@ -1262,7 +1267,7 @@ def load(file: str, eliobj: Elicit) -> "Elicit | Fit | Panel":
             " of the saved fit."
         )
         raise ValueError(msg)
-    _check_priors(eliobj, info)
+    _check_specs(eliobj, info)
 
     saved = {**info["settings"], "seeds": tuple(info["settings"]["seeds"])}
     differ = [

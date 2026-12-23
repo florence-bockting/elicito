@@ -23,12 +23,14 @@ HDF5_SIGNATURE = b"\x89HDF\r\n\x1a\n"
 
 
 def model(beta0, sigma, *, key):
-    return dict(y=dist.Normal(beta0 + X, sigma).sample(key))
+    return dict(y=dist.Normal(beta0 + X, sigma).sample(key), x=beta0 + X)
 
 
-def build(deep=False, loc="mu0", beta0=None, network=None, **settings):
+def build(  # noqa: PLR0913
+    deep=False, loc="mu0", beta0=None, network=None, lower=0.0, target=None, **settings
+):
     if deep:
-        parameters = {"beta0": el.prior(), "sigma": el.prior(lower=0.0)}
+        parameters = {"beta0": el.prior(), "sigma": el.prior(lower=lower)}
         network = network or el.flow(num_layers=2, width=8, depth=1)
         initializer = None
     else:
@@ -44,7 +46,7 @@ def build(deep=False, loc="mu0", beta0=None, network=None, **settings):
     return el.Elicit(
         model=model,
         parameters=parameters,
-        targets=[el.quantiles("y", probs=(0.25, 0.5, 0.75))],
+        targets=[target or el.quantiles("y", probs=(0.25, 0.5, 0.75))],
         optimizer=optax.adam(0.05),
         network=network,
         initializer=initializer,
@@ -286,6 +288,49 @@ def test_load_warns_on_other_settings_and_keeps_the_saved_ones(parametric, tmp_p
         loaded = save_and_load(parametric, build(epochs=5), tmp_path)
 
     assert loaded.eliobj.settings["epochs"] == 3
+
+
+PROBS = (0.25, 0.5, 0.75)
+OTHER_TARGETS = {
+    "name": el.quantiles("x", probs=PROBS),
+    "probabilities": el.quantiles("y", probs=(0.05, 0.5, 0.95)),
+    "output": el.quantiles("y", output="x", probs=PROBS),
+    "callable output": el.quantiles("y", output=lambda y: y, probs=PROBS),
+    "select": el.quantiles("y", select=0, probs=PROBS),
+    "query": el.identity("y"),
+    "weight": el.quantiles("y", probs=PROBS, weight=2.0),
+}
+
+
+@pytest.mark.parametrize("target", OTHER_TARGETS.values(), ids=list(OTHER_TARGETS))
+def test_load_rejects_a_skeleton_with_another_target(target, parametric, tmp_path):
+    """sample() computes the statistics again, from the targets of the skeleton"""
+    with pytest.raises(ValueError, match="The targets"):
+        save_and_load(parametric, build(target=target), tmp_path)
+
+
+def test_a_fit_with_a_callable_output_and_select_loads_again(tmp_path):
+    def target():
+        return el.quantiles("y", output=lambda y: 2.0 * y, select=1, probs=PROBS)
+
+    eliobj = build(target=target())
+    eliobj.fit(ANSWERS)
+
+    loaded = save_and_load(eliobj, build(target=target()), tmp_path)
+
+    assert_same_samples(loaded, eliobj)
+
+
+def test_load_names_the_format_of_a_file_it_cannot_read(
+    parametric, tmp_path, monkeypatch
+):
+    file = str(tmp_path / "fit.nc")
+    with monkeypatch.context() as patch:
+        patch.setattr("elicito._storage.STORAGE_FORMAT", 99)
+        parametric.save(file=file)
+
+    with pytest.raises(ValueError, match="format 99"):
+        el.load(file, build())
 
 
 def test_load_rejects_a_pickle_of_an_older_version(tmp_path):

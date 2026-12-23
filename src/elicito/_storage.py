@@ -14,8 +14,13 @@ from typing import Any, Optional
 import numpy as np
 import xarray as xr
 
-STORAGE_FORMAT = 3
-"""Format of a saved file: 1 and 2 are the pickles of elicito 0.9 and older."""
+STORAGE_FORMAT = 4
+"""
+Format of a saved file
+
+1 and 2 are the pickles of elicito 0.9 and older. 3 is a netCDF file without
+the targets; no release wrote it.
+"""
 
 SUFFIX = ".nc"
 
@@ -115,6 +120,45 @@ def priors(eliobj: Any) -> dict[str, Any]:
     return described
 
 
+def targets(eliobj: Any) -> dict[str, Any]:
+    """
+    Return the targets of one ``eliobj`` as plain values, by target name
+
+    ``sample()`` computes the elicited statistics again, so the saved results
+    fit only these targets. The code of a callable cannot be compared: a
+    callable ``output`` is stored as ``None``, and a custom query and a loss
+    are not described.
+
+    Parameters
+    ----------
+    eliobj
+        Instance of the [`Elicit`][elicito.elicit.Elicit] class.
+
+    Returns
+    -------
+    targets :
+        query, probabilities in percent, output, selection and weight of each
+        target
+    """
+    described: dict[str, Any] = plain(
+        {
+            tar["name"]: dict(
+                query=tar["query"]["name"],
+                percent=tar["query"]["value"]
+                if tar["query"]["name"] == "quantiles"
+                else None,
+                output=None if callable(tar["output"]) else tar["output"],
+                # an index with an Ellipsis or a slice, which JSON cannot write
+                select=None if tar["select"] is None else repr(tar["select"]),
+                weight=float(tar["weight"]),
+                per_draw=tar["per_draw"],
+            )
+            for tar in eliobj.targets
+        }
+    )
+    return described
+
+
 def describe(eliobj: Any) -> dict[str, Any]:
     """
     Return the facts of one ``eliobj`` that the file keeps besides its results
@@ -127,12 +171,14 @@ def describe(eliobj: Any) -> dict[str, Any]:
     Returns
     -------
     info :
-        method, priors, flow, plain settings, and the panel if one was fitted
+        method, priors, targets, flow, plain settings, and the panel if one
+        was fitted
     """
     info: dict[str, Any] = dict(
         version=importlib.metadata.version("elicito"),
         method=eliobj.trainer["method"],
         priors=priors(eliobj),
+        targets=targets(eliobj),
         network=plain(eliobj.network),
         settings=plain({key: eliobj.settings[key] for key in PLAIN_SETTINGS}),
         fitted=hasattr(eliobj, "results"),
@@ -243,7 +289,8 @@ def read(file: str) -> tuple[xr.DataTree, dict[str, Any]]:
     Raises
     ------
     ValueError
-        The file is not a netCDF file of elicito 0.10 or newer.
+        The file is not a netCDF file of elicito 0.10 or newer, or it has
+        another format than this version reads.
     """
     with open(file, "rb") as f:
         if f.read(len(HDF5_SIGNATURE)) != HDF5_SIGNATURE:
@@ -251,8 +298,16 @@ def read(file: str) -> tuple[xr.DataTree, dict[str, Any]]:
     with xr.open_datatree(file, engine="h5netcdf") as opened:
         data = opened.load()
     attrs = dict(data.attrs)
-    if attrs.pop("elicito_format", None) != STORAGE_FORMAT or "elicito" not in attrs:
+    stored_format = attrs.pop("elicito_format", None)
+    if stored_format is None or "elicito" not in attrs:
         raise ValueError(NOT_NETCDF)
+    if stored_format != STORAGE_FORMAT:
+        msg = (
+            f"The file has the format {stored_format}, but this version of elicito"
+            f" reads the format {STORAGE_FORMAT}. Load the file with the version of"
+            " elicito that saved it, or fit the Elicit object again."
+        )
+        raise ValueError(msg)
     info: dict[str, Any] = json.loads(attrs.pop("elicito"))
     data.attrs = attrs
     return data, info
