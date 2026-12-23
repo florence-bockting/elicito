@@ -97,7 +97,7 @@ def save_and_load(eliobj, skeleton, tmp_path):
 
 
 def assert_same_samples(loaded, original):
-    for group in ("prior", "model"):
+    for group in ("prior", "model", "target_quantity", "elicited_summary"):
         before = original.sample()[group].to_dataset()
         after = loaded.sample()[group].to_dataset()
         for name in before.data_vars:

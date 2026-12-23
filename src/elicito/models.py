@@ -120,16 +120,15 @@ def nonfinite_fraction(quantities: dict[str, Any]) -> Any:
     Returns
     -------
     fraction :
-        Share of infinite or NAN values, over all target quantities.
+        Share of infinite or NAN values, over all target quantities. It is
+        ``0`` if there are no values.
 
     """
-    flat = [
-        jnp.ravel(jnp.asarray(value, dtype=jnp.float32))
-        for value in quantities.values()
-    ]
-    if not flat:
+    values = [jnp.asarray(value, dtype=jnp.float32) for value in quantities.values()]
+    total = sum(value.size for value in values)
+    if total == 0:
         return jnp.zeros(())
-    return jnp.mean(~jnp.isfinite(jnp.concatenate(flat)))
+    return sum(jnp.sum(~jnp.isfinite(value)) for value in values) / total
 
 
 def simulate_and_elicit(

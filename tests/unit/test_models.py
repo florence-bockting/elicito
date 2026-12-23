@@ -123,6 +123,11 @@ def test_nonfinite_fraction_counts_the_values_that_are_not_finite():
     assert nonfinite_fraction(quantities) == pytest.approx(0.25)
 
 
+@pytest.mark.parametrize("quantities", [{}, {"a": jnp.zeros((4, 0))}])
+def test_nonfinite_fraction_of_no_values_is_zero(quantities):
+    assert float(nonfinite_fraction(quantities)) == 0.0
+
+
 def expert_data(seed=0):
     expert = el.expert.simulator(
         {"beta0": dist.Normal(5.0, 1.0), "sigma": dist.HalfNormal(1.0)},
