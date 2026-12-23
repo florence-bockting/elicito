@@ -11,7 +11,7 @@ A Practical Course* (Lee & Wagenmakers, 2013). Each case study takes one
 model and:
 
 - translates the PyMC model with `elicito.adapter.pymc`,
-- checks that the TensorFlow samples match the samples of `pm.draw`,
+- checks that the translated samples match the samples of `pm.draw`,
 - elicits a prior from two or three experts, and fits the model with PyMC.
 
 - [Memory retention](memory-retention.ipynb) (chapter 10.1)

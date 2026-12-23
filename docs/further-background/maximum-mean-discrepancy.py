@@ -106,7 +106,7 @@ mmd2 = MMD2(kernel="energy")
 B, N, M = (40, 20, 50)
 
 # draw for samples from two normals (x,y)
-key_x, key_y = jax.random.split(key)
+key, key_x, key_y = jax.random.split(key, 3)
 x = dist.Normal(loc=0.0, scale=0.05).sample(key_x, (B, N))
 y = dist.Normal(loc=1.0, scale=0.08).sample(key_y, (B, M))
 
