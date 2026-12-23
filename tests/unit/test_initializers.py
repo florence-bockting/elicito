@@ -286,6 +286,15 @@ def test_elicit_rejects_a_vector_or_matrix_hyperparameter(prior):
         build(prior, h=1.0)
 
 
+def test_elicit_accepts_a_bounded_point_mass():
+    """NumPyro raises for the event dimension of the value of a Delta"""
+    prior = el.prior(dist.Delta, v=el.hyper("v", lower=0.0, upper=1.0))
+    eliobj = build(prior, v=0.5)
+    assert [hyp["name"] for hyp in eliobj.parameters[0]["hyperparams"].values()] == [
+        "v"
+    ]
+
+
 def test_the_dry_run_slice_of_exact_values_is_on_the_constrained_scale():
     initializer = exact_initializer()
     raw = resolve_init_method(initializer).dry_run_slice(

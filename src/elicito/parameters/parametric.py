@@ -220,6 +220,16 @@ class ParametricPrior:
         _check_one_constraint(parameters)
 
 
+def _is_matrix(constraint: Any) -> bool:
+    """Tell whether a NumPyro constraint is one on a matrix"""
+    try:
+        event_dim = getattr(constraint, "event_dim", 0)
+    except NotImplementedError:
+        # NumPyro does not know it for the value of a Delta
+        return False
+    return isinstance(event_dim, int) and event_dim > 1
+
+
 def _check_scalar(parameters: list[Parameter]) -> None:
     """Raise if a hyperparameter is a vector or a matrix"""
     unsupported: list[str] = []
@@ -228,7 +238,7 @@ def _check_scalar(parameters: list[Parameter]) -> None:
         for arg, hyp in param["hyperparams"].items():
             # a scalar can stand for a vector, such as one `loc` for each
             # dimension, but not for a matrix
-            is_matrix = getattr(support.get(arg), "event_dim", 0) > 1
+            is_matrix = _is_matrix(support.get(arg))
             if hyp["vtype"].vtype != VariableType.real or is_matrix:
                 unsupported.append(hyp["name"])
     if unsupported:
