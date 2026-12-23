@@ -107,6 +107,9 @@ eliobj.save(file="results/m1")
 # - other number settings give a `UserWarning`. The fit keeps the saved
 #   settings.
 #
+# `el.load` cannot compare code. It does not see a change in the model, in a
+# callable `output`, in a custom query or in a loss.
+#
 # > **Note:** A file of elicito 0.9 or older is a pickle and does not load.
 # > `el.load` raises a `ValueError`. Set up the `eliobj` again and fit it.
 

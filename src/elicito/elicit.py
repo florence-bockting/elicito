@@ -1244,8 +1244,8 @@ def load(file: str, eliobj: Elicit) -> "Elicit | Fit | Panel":
     ValueError
         The file is not a netCDF file of elicito 0.10 or newer, or the saved
         results do not fit the priors, the targets, the method or the pool of
-        ``eliobj``. The code of the model, and of a callable in a target,
-        cannot be checked.
+        ``eliobj``. The code of the model, of a callable in a target, of a
+        custom query and of a loss cannot be checked.
 
     Warns
     -----
