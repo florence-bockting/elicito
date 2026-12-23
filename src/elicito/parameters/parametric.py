@@ -182,21 +182,7 @@ class ParametricPrior:
         hyperparams = initializer["hyperparams"]
         # exact values win over a method string, as resolve_init_method does
         if hyperparams is not None:
-            for k in hyperparams:
-                if k not in hyp_names_flat:
-                    msg = (
-                        f"Hyperparameter name '{k}' doesn't "
-                        "match any name specified in the parameters "
-                        "section. Have you misspelled the name?"
-                    )
-                    raise ValueError(msg)
-            missing = sorted(set(hyp_names_flat) - set(hyperparams))
-            if missing:
-                msg = (
-                    f"There is no initial value for the hyperparameters {missing}. "
-                    "Exact values need one value for each hyperparameter."
-                )
-                raise ValueError(msg)
+            _check_exact_values(hyperparams, hyp_names_flat)
 
         seen = []
         duplicate = []
@@ -218,6 +204,32 @@ class ParametricPrior:
             raise ValueError(msg)
 
         _check_one_constraint(parameters)
+
+
+def _check_exact_values(hyperparams: dict[str, Any], names: list[str]) -> None:
+    """Raise unless there is one number for each hyperparameter"""
+    for k in hyperparams:
+        if k not in names:
+            msg = (
+                f"Hyperparameter name '{k}' doesn't "
+                "match any name specified in the parameters "
+                "section. Have you misspelled the name?"
+            )
+            raise ValueError(msg)
+    missing = sorted(set(names) - set(hyperparams))
+    if missing:
+        msg = (
+            f"There is no initial value for the hyperparameters {missing}. "
+            "Exact values need one value for each hyperparameter."
+        )
+        raise ValueError(msg)
+    arrays = sorted(k for k, v in hyperparams.items() if np.ndim(v) != 0)
+    if arrays:
+        msg = (
+            f"The initial values of the hyperparameters {arrays} are "
+            "arrays. An exact value is one number."
+        )
+        raise ValueError(msg)
 
 
 def _is_matrix(constraint: Any) -> bool:

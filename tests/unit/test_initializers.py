@@ -271,6 +271,20 @@ def test_exact_values_need_every_hyperparameter():
         build(el.prior(dist.Normal, loc="m", scale="s"), m=0.0)
 
 
+@pytest.mark.parametrize("value", [[0.2], jnp.array([0.2, 0.5])], ids=["list", "array"])
+@pytest.mark.parametrize(
+    "prior",
+    [
+        el.prior(dist.Normal, loc="h", scale=1.0),
+        el.prior(dist.Delta, v=el.hyper("h", lower=0.0, upper=1.0)),
+    ],
+    ids=["normal", "point mass"],
+)
+def test_an_exact_value_is_one_number(prior, value):
+    with pytest.raises(ValueError, match=r"\['h'\].*one number"):
+        build(prior, h=value)
+
+
 UNSUPPORTED = {
     "vector": el.prior(
         dist.Dirichlet, concentration=el.hyper("h", vtype="array", dim=3)
