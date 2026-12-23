@@ -164,10 +164,10 @@ def sgd_training(  # noqa: PLR0913, PLR0915
     output_res :
         results saved for the last epoch (results)
 
-    Raises
-    ------
-    ValueError
-        Training has been stopped because loss value is NAN.
+    Notes
+    -----
+    The training stops after `MAX_SKIPPED_STEPS` steps in a row with a
+    non-finite loss or gradient. It does not raise an error.
 
     """
     prior_model = prior_model_init

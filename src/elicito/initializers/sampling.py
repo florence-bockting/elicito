@@ -404,7 +404,7 @@ def init_runs(  # noqa: PLR0913
             # simulate from priors and generative model and compute the
             # elicited statistics corresponding to the initial hyperparameters
             (training_elicited_statistics, _, _, target_quantities) = (
-                models.one_forward_simulation(
+                models.simulate_and_elicit(
                     prior_model=prior_model, model=model, targets=targets, seed=seed
                 )
             )

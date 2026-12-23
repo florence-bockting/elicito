@@ -12,7 +12,6 @@ import jax.numpy as jnp
 import numpy as np
 
 from elicito._progress import ProgressTable
-from elicito.losses import spread_penalty
 from elicito.optimizers import search
 from elicito.optimizers.search import (
     MIN_SEARCH_SAMPLES,
@@ -23,7 +22,6 @@ from elicito.optimizers.search import (
     variable_names,
 )
 from elicito.parameters import methods
-from elicito.parameters._base import hyperparameter_values
 from elicito.types import ExpertDict, Parameter, Target, Trainer
 
 if TYPE_CHECKING:
@@ -427,28 +425,6 @@ def cma_training(  # noqa: PLR0912, PLR0913, PLR0915
         prior_model, model, targets, expert_elicited_statistics, seed
     )
 
-    def objective(vector: Any) -> tuple[float, dict[str, Any]]:
-        values = as_values(vector)
-        value, output = search.evaluate(
-            prior_model=prior_model,
-            expert_elicited_statistics=expert_elicited_statistics,
-            model=model,
-            targets=targets,
-            seed=seed,
-            run=run,
-            values=values,
-        )
-        # the penalty enters the score of the search, not the recorded loss.
-        # A failed point already carries the PENALTY sentinel, and must keep
-        # its order against the usable points.
-        if value < PENALTY:
-            if kappa:
-                value += kappa * float(spread_penalty(output["prior_samples"]))
-            if hyper_penalty is not None:
-                hyper = hyperparameter_values(values, parameters)
-                value += float(hyper_penalty(hyper))
-        return value, output
-
     total_losses = []
     component_losses = []
     penalties = []
@@ -563,7 +539,15 @@ def cma_training(  # noqa: PLR0912, PLR0913, PLR0915
         final = list(best["values"])
 
     # the results must describe the point that the run returns
-    (_, output) = objective(final)
+    (_, output) = search.evaluate(
+        prior_model=prior_model,
+        expert_elicited_statistics=expert_elicited_statistics,
+        model=model,
+        targets=targets,
+        seed=seed,
+        run=run,
+        values=as_values(final),
+    )
 
     res_ep = {
         "loss": total_losses,

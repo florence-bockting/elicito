@@ -91,6 +91,21 @@ def start_vector(box: dict[str, Any], names: list[str]) -> list[float]:
     return box_vector(box, names, "mean")
 
 
+def _graded(loss: float, bad: float) -> float:
+    """
+    Give a point that cannot be used a large finite score
+
+    A quantile query hides an overflow, so the loss alone is not enough. One
+    flat failure value would give the search nothing to follow, so the share
+    of non-finite target quantities (``bad``) grades the penalty. The search
+    can then walk out of the bad region.
+    """
+    if bad > 0.0:
+        return PENALTY * (1.0 + bad)
+    # a derivative-free search cannot use a non-finite value
+    return loss if np.isfinite(loss) else PENALTY * 2.0
+
+
 def score(  # noqa: PLR0913
     hyperparams: dict[str, Any],
     expert_elicited_statistics: dict[str, Any],
@@ -219,7 +234,7 @@ def evaluate(  # noqa: PLR0913
     """
     if run is None:
         (elicited, prior_sim, model_sim, target_quantities) = (
-            models.one_forward_simulation(
+            models.simulate_and_elicit(
                 prior_model=prior_model, model=model, targets=targets, seed=seed
             )
         )
@@ -243,17 +258,9 @@ def evaluate(  # noqa: PLR0913
         ) = run(prior_model.init_priors if values is None else values)
     # `loss` has shape (1,). NumPy 2.5 rejects `float()` on an array
     # that is not 0-dimensional, so reduce the shape first.
-    value = float(jnp.squeeze(loss))
-    # A quantile query hides an overflow, so the loss alone is not enough.
-    # One flat failure value would give the search nothing to follow, so
-    # grade the penalty by the share of draws that overflow. The search can
-    # then walk out of the bad region.
-    bad = models.nonfinite_fraction(target_quantities)
-    if bad > 0.0:
-        value = PENALTY * (1.0 + bad)
-    # A derivative-free search cannot use a non-finite value. Steer it away.
-    elif not np.isfinite(value):
-        value = PENALTY * 2.0
+    value = _graded(
+        float(jnp.squeeze(loss)), float(models.nonfinite_fraction(target_quantities))
+    )
 
     output = {
         "target_quantities": target_quantities,
@@ -405,12 +412,7 @@ def compile_batch_evaluate(  # noqa: PLR0913
             elicit_expert=expert_elicited_statistics,
             targets=targets,
         )
-        # the share of non-finite values, as `models.nonfinite_fraction`
-        flat = [
-            jnp.ravel(jnp.asarray(value, dtype=jnp.float32))
-            for value in target_quantities.values()
-        ]
-        bad = jnp.mean(~jnp.isfinite(jnp.concatenate(flat))) if flat else 0.0
+        bad = models.nonfinite_fraction(target_quantities)
         user = jnp.zeros(())
         if hyper_penalty is not None:
             user = hyper_penalty(hyperparameter_values(values, parameters or []))
@@ -467,11 +469,7 @@ def score_candidates(
             np.asarray(a, dtype=np.float64) for a in (loss, bad, spread, user)
         )
         for i in range(len(chunk)):
-            value = float(loss[i])
-            if bad[i] > 0.0:
-                value = PENALTY * (1.0 + float(bad[i]))
-            elif not np.isfinite(value):
-                value = PENALTY * 2.0
+            value = _graded(float(loss[i]), float(bad[i]))
             # a failed point keeps its order against the usable points
             if value < PENALTY:
                 if kappa:

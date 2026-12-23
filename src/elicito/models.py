@@ -105,11 +105,12 @@ def all_finite(quantities: dict[str, Any]) -> bool:
     )
 
 
-def nonfinite_fraction(quantities: dict[str, Any]) -> float:
+def nonfinite_fraction(quantities: dict[str, Any]) -> Any:
     """
     Compute the share of target quantities that are not finite
 
     A search needs to know how bad a failure is, not only that it failed.
+    The function also works inside `jax.jit`.
 
     Parameters
     ----------
@@ -122,65 +123,20 @@ def nonfinite_fraction(quantities: dict[str, Any]) -> float:
         Share of infinite or NAN values, over all target quantities.
 
     """
-    bad = 0.0
-    total = 0.0
-    for value in quantities.values():
-        array = jnp.asarray(value, dtype=jnp.float32)
-        bad += float(jnp.sum(~jnp.isfinite(array)))
-        total += float(array.size)
-    if total == 0.0:
-        return 0.0
-    return bad / total
-
-
-def one_forward_simulation(
-    prior_model: Priors, model: Callable[..., Any], targets: list[Target], seed: int
-) -> tuple[dict[Any, Any], jax.Array, dict[Any, Any], dict[Any, Any]]:
-    """
-    Run one forward simulation from prior samples to elicited statistics.
-
-    The simulation is done by
-    [`simulate_and_elicit`][elicito.models.simulate_and_elicit].
-
-    Parameters
-    ----------
-    prior_model
-        Initialized prior distributions which can be used for sampling.
-
-    model
-        Specification of generative model
-
-    targets
-        List of target quantities
-
-    seed
-        Random seed.
-
-    Returns
-    -------
-    elicited_statistics :
-        Dictionary containing the elicited statistics that can be used to
-        compute the loss components
-
-    prior_samples :
-        Samples from prior distributions
-
-    model_simulations :
-        Samples from the generative model (likelihood) given the prior samples
-        for the model parameters
-
-    target_quantities :
-        Target quantities as a function of the model simulations.
-
-    """
-    return simulate_and_elicit(prior_model, model, targets, seed)
+    flat = [
+        jnp.ravel(jnp.asarray(value, dtype=jnp.float32))
+        for value in quantities.values()
+    ]
+    if not flat:
+        return jnp.zeros(())
+    return jnp.mean(~jnp.isfinite(jnp.concatenate(flat)))
 
 
 def simulate_and_elicit(
     prior_model: Priors, model: Callable[..., Any], targets: list[Target], seed: int
 ) -> tuple[dict[Any, Any], jax.Array, dict[Any, Any], dict[Any, Any]]:
     """
-    Run one forward simulation
+    Run one forward simulation, from prior samples to elicited statistics
 
     Every draw comes from keys made from ``seed``, so the same seed gives
     the same simulation, also inside `jax.jit`.

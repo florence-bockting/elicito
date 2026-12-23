@@ -347,6 +347,6 @@ def test_the_marginals_plot_draws_one_replication_of_a_deep_prior():
     )
     eliobj.fit({"y": [0.0, 1.0, 2.0]})
 
-    fig, subfigs = el.plots.marginals(eliobj, span=2)
+    _, subfigs = el.plots.marginals(eliobj, span=2)
 
     assert len(subfigs) == 2

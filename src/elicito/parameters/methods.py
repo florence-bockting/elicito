@@ -48,7 +48,7 @@ class PriorMethod(Protocol):
     def new_history(
         self, prior_model: Any, parameters: list[Parameter]
     ) -> dict[str, Any]:
-        """Create the per-epoch record, seeded with the initial values."""
+        """Create the per-epoch record."""
         ...
 
     def epoch_record(

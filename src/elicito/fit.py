@@ -22,7 +22,7 @@ def _training_statistics(eliobj: "Elicit", replication: int) -> dict[str, Any]:
     seed = int(eliobj.results.history_stats.seed_replication.values[replication])
     trainer = {**eliobj.trainer, "seed": seed}
     prior_model = eliobj._learned_prior_model(replication, trainer, seed)
-    training, *_ = models.one_forward_simulation(
+    training, *_ = models.simulate_and_elicit(
         prior_model, eliobj.model, eliobj.targets, seed
     )
     return training

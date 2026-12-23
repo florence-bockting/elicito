@@ -71,7 +71,7 @@ class DeepPrior:
     def new_history(
         self, prior_model: Any, parameters: list[Parameter]
     ) -> dict[str, Any]:
-        """Create the per-epoch record, seeded with the initial values."""
+        """Create the empty per-epoch record of the marginal priors."""
         return {"means": [], "stds": []}
 
     def epoch_record(

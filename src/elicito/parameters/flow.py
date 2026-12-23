@@ -58,7 +58,8 @@ class Permutation(eqx.Module):
     Fixed permutation of the dimensions
 
     A random permutation of two dimensions is the identity half the time;
-    then every layer transforms the same half. Two dimensions get a flip.
+    then two layers in a row transform the halves in the same order. Two
+    dimensions get a flip.
     """
 
     indices: tuple[int, ...]

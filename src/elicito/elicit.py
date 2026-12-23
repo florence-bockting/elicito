@@ -168,7 +168,7 @@ def _dry_run(  # noqa: PLR0913
     )
 
     (elicited_statistics, prior_samples, model_simulations, target_quantities) = (
-        models.one_forward_simulation(
+        models.simulate_and_elicit(
             prior_model=prior_model, model=model, targets=targets, seed=trainer["seed"]
         )
     )

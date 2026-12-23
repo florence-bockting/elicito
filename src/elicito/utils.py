@@ -13,8 +13,7 @@ import jax.numpy as jnp
 from elicito.models import (
     all_finite,  # noqa: F401
     nonfinite_fraction,  # noqa: F401
-    one_forward_simulation,
-    simulate_and_elicit,  # noqa: F401
+    simulate_and_elicit,
 )
 from elicito.parameters.priors import Priors
 from elicito.types import (
@@ -103,7 +102,7 @@ def get_expert_data(  # noqa: PLR0913
             seed=seed,
         )
         # compute elicited statistics and target quantities
-        expert_data, expert_prior, *_ = one_forward_simulation(
+        expert_data, expert_prior, *_ = simulate_and_elicit(
             prior_model=prior_model, model=model, targets=targets, seed=seed
         )
         return tuple((expert_data, expert_prior))
