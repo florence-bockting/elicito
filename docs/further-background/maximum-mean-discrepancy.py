@@ -85,16 +85,13 @@
 # ### Imports
 
 # %%
-import os
-
-os.environ["TF_ENABLE_ONEDNN_OPTS"] = "0"
-
-import tensorflow as tf
-import tensorflow_probability as tfp
+import jax
+import numpy as np
+import numpyro.distributions as dist
 
 from elicito.losses import MMD2
 
-tfd = tfp.distributions
+key = jax.random.key(0)
 
 # %% [markdown]
 # ### Example simulations
@@ -109,14 +106,15 @@ mmd2 = MMD2(kernel="energy")
 B, N, M = (40, 20, 50)
 
 # draw for samples from two normals (x,y)
-x = tfd.Normal(loc=0, scale=0.05).sample((B, N))
-y = tfd.Normal(loc=1, scale=0.08).sample((B, M))
+key, key_x, key_y = jax.random.split(key, 3)
+x = dist.Normal(loc=0.0, scale=0.05).sample(key_x, (B, N))
+y = dist.Normal(loc=1.0, scale=0.08).sample(key_y, (B, M))
 
 # compute biased, squared mmd for both samples
 mmd_avg = mmd2(x, y)
 
 # print results
-print("Biased, squared MMD (avg.): ", mmd_avg.numpy())
+print("Biased, squared MMD (avg.): ", float(mmd_avg))
 
 # %% [markdown]
 # #### Varying discrepancies
@@ -128,7 +126,7 @@ print("Biased, squared MMD (avg.): ", mmd_avg.numpy())
 import matplotlib.pyplot as plt
 
 mmd = []
-xrange = tf.range(0, 5, 0.1).numpy()
+xrange = np.arange(0, 5, 0.1)
 for m in xrange:
     # instance of MMD2 class
     mmd2 = MMD2(kernel="energy")
@@ -138,12 +136,13 @@ for m in xrange:
     N, M = (50, 50)
 
     # draw for samples from two normals (x,y)
-    x = tfd.Normal(loc=2, scale=0.5).sample((B, N))
-    y = tfd.Normal(loc=m, scale=0.5).sample((B, M))
+    key, key_x, key_y = jax.random.split(key, 3)
+    x = dist.Normal(loc=2.0, scale=0.5).sample(key_x, (B, N))
+    y = dist.Normal(loc=float(m), scale=0.5).sample(key_y, (B, M))
 
     # compute biased, squared mmd for both samples
     mmd_avg = mmd2(x, y)
-    mmd.append(mmd_avg)
+    mmd.append(float(mmd_avg))
 
 plt.plot(xrange, mmd, "-o")
 plt.ylabel("MMD2")
@@ -158,7 +157,7 @@ plt.show()
 
 # %%
 mmd = []
-xrange = tf.range(1.0, 100.0, 10).numpy()
+xrange = np.arange(1.0, 100.0, 10)
 for x_m in xrange:
     # instance of MMD2 class
     mmd2 = MMD2(kernel="energy")
@@ -169,12 +168,13 @@ for x_m in xrange:
     diff = 3.0
 
     # draw for samples from two normals (x,y)
-    x = tfd.Normal(loc=x_m, scale=0.5).sample((B, N))
-    y = tfd.Normal(loc=float(x_m - diff), scale=0.5).sample((B, M))
+    key, key_x, key_y = jax.random.split(key, 3)
+    x = dist.Normal(loc=float(x_m), scale=0.5).sample(key_x, (B, N))
+    y = dist.Normal(loc=float(x_m - diff), scale=0.5).sample(key_y, (B, M))
 
     # compute biased, squared mmd for both samples
     mmd_avg = mmd2(x, y)
-    mmd.append(mmd_avg)
+    mmd.append(float(mmd_avg))
 
 plt.plot(xrange, mmd, "-o")
 plt.ylabel("MMD2")

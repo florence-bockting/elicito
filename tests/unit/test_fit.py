@@ -2,47 +2,36 @@
 Unittest for fit.py module
 """
 
+import jax.numpy as jnp
 import numpy as np
+import numpyro.distributions as dist
+import optax
 import pytest
-import tensorflow as tf
-import tensorflow_probability as tfp
 
 import elicito as el
 from elicito.fit import Fit
 
-tfd = tfp.distributions
 
-
-class LinearModel:
-    def __call__(self, prior_samples):
-        epred = prior_samples[:, :, 0:1] + prior_samples[:, :, 1:2] * tf.constant(
-            [-1.0, 0.0, 1.0]
-        )
-        ypred = tfd.Normal(epred, 1.0).sample()
-        return dict(y0=ypred[:, :, 0], y1=ypred[:, :, 1], y2=ypred[:, :, 2])
+def linear_model(b0, b1, *, key):
+    ypred = dist.Normal(b0 + b1 * jnp.array([-1.0, 0.0, 1.0]), 1.0).sample(key)
+    return dict(y0=ypred[0], y1=ypred[1], y2=ypred[2])
 
 
 @pytest.fixture(scope="module")
 def fit():
     eliobj = el.Elicit(
-        model=LinearModel(),
-        parameters=[
-            el.parameter(
-                name=f"b{i}",
-                family=tfd.Normal,
-                hyperparams=dict(
-                    loc=el.hyper(f"mu{i}"), scale=el.hyper(f"sigma{i}", lower=0)
-                ),
-            )
+        model=linear_model,
+        parameters={
+            f"b{i}": el.prior(dist.Normal, loc=f"mu{i}", scale=f"sigma{i}")
             for i in range(2)
-        ],
+        },
         targets=[
             el.quantiles(
                 f"y{i}", probs=(0.25, 0.5, 0.75), loss=el.losses.MMD2(kernel="energy")
             )
             for i in range(3)
         ],
-        optimizer=tf.keras.optimizers.Adam(learning_rate=0.1),
+        optimizer=optax.adam(0.1),
         seeds=(1, 2),
         epochs=2,
         verbose=False,

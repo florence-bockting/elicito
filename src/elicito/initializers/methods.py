@@ -5,8 +5,6 @@ Protocol of the initialization methods, their registry, and the entry point
 from collections.abc import Callable
 from typing import Any, Optional, Protocol
 
-import tensorflow as tf
-
 from elicito.initializers._base import InitResult
 from elicito.initializers.cmaes import CmaEs
 from elicito.initializers.exact import ExactValues
@@ -39,7 +37,7 @@ class InitMethod(Protocol):
 
     def propose(  # noqa: PLR0913
         self,
-        expert_elicited_statistics: dict[str, tf.Tensor],
+        expert_elicited_statistics: dict[str, Any],
         initializer: Initializer,
         parameters: list[Parameter],
         trainer: Trainer,
@@ -106,7 +104,7 @@ def resolve_init_method(initializer: Initializer) -> InitMethod:
 
 
 def init_prior(  # noqa: PLR0913
-    expert_elicited_statistics: dict[str, tf.Tensor],
+    expert_elicited_statistics: dict[str, Any],
     initializer: Optional[Initializer],
     parameters: list[Parameter],
     trainer: Trainer,

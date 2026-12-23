@@ -1,248 +1,96 @@
 from functools import partial
 
-import pytest
-import tensorflow as tf
-import tensorflow_probability as tfp
+import jax.numpy as jnp
+import numpyro.distributions as dist
+import optax
 
 import elicito as el
-from elicito.parameters.networks import InvertibleNetwork
 
-tfd = tfp.distributions
+N_GR = 30
+
+
+def model(beta0, beta1, beta2, sigma, *, key, design_matrix):  # noqa: PLR0913
+    # linear predictor
+    mu = design_matrix @ jnp.stack([beta0, beta1, beta2])
+    # data-generating model
+    y = dist.Normal(mu, sigma).sample(key)
+    # observations of each group
+    return dict(
+        y_gr0=y[:N_GR], y_gr1=y[N_GR : 2 * N_GR], y_gr2=y[2 * N_GR :], mu=mu, y=y
+    )
+
+
+def design_categorical(n_gr):
+    """Design matrix of a dummy-coded predictor with three levels"""
+    contrast = jnp.array([[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 0.0, 1.0]])
+    return jnp.repeat(contrast, n_gr, axis=0)
+
+
+def r2(y, mu):
+    return jnp.var(mu) / jnp.var(y)
+
+
+TARGETS = [
+    el.quantiles(
+        f"y_gr{i}", probs=(0.25, 0.50, 0.75), loss=el.losses.MMD2(kernel="energy")
+    )
+    for i in range(3)
+] + [
+    el.quantiles(
+        "r2",
+        output=r2,
+        probs=(0.25, 0.50, 0.75),
+        loss=el.losses.MMD2(kernel="energy"),
+    )
+]
+
+EXPERT = {
+    "y_gr0": [0.64, 1.22, 1.89],
+    "y_gr1": [0.72, 1.39, 2.07],
+    "y_gr2": [0.76, 1.48, 2.22],
+    "r2": [0.07, 0.23, 0.61],
+}
+
+
+def parametric_eliobj():
+    priors = {
+        f"beta{i}": el.prior(dist.Normal, loc=f"mu{i}", scale=f"sigma{i}")
+        for i in range(3)
+    }
+    priors["sigma"] = el.prior(dist.HalfNormal, scale="sigma3")
+    return el.Elicit(
+        model=partial(model, design_matrix=design_categorical(N_GR)),
+        parameters=priors,
+        targets=TARGETS,
+        optimizer=optax.adam(0.05),
+        seeds=(2025,),
+        epochs=6,
+        initializer=el.initializer(
+            method="random",
+            iterations=32,
+            distribution=el.initializers.uniform(radius=2.0, mean=0.0),
+        ),
+    )
 
 
 def test_parametric_prior():
-    pytest.importorskip("scipy")
+    eliobj = parametric_eliobj()
+    eliobj.fit(EXPERT)
 
-    class GenerativeModel:
-        def __call__(self, prior_samples, design_matrix, n_gr):
-            # extract prior samples per parameter type
-            betas = prior_samples[:, :, :-1]
-            sigma = prior_samples[:, :, -1][:, :, None]
-            # linear predictor
-            mu = tf.matmul(betas, design_matrix, transpose_b=True)
-            # data-generating model
-            y = tfd.Normal(loc=mu, scale=sigma).sample()
-            # selected observations per group
-            (y_gr0, y_gr1, y_gr2) = (
-                y[:, :, i::] for i, j in zip([0, n_gr, 2 * n_gr], [n_gr, 2 * n_gr, -1])
-            )
-            return dict(y_gr0=y_gr0, y_gr1=y_gr1, y_gr2=y_gr2, mu=mu, y=y)
-
-    # design-matrix for three-level dummy-coded predictor
-    def design_categorical(n_gr):
-        incpt = [1] * 3
-        contrast_01 = [0, 1, 0]
-        contrast_02 = [0, 0, 1]
-        # contrast matrix
-        c = tf.stack([incpt, contrast_01, contrast_02], axis=-1)
-        # design matrix
-        x = tf.concat(
-            [tf.broadcast_to(c[i, :], (n_gr, c.shape[1])) for i in range(c.shape[0])],
-            axis=0,
-        )
-        return tf.cast(x, tf.float32)
-
-    model = partial(
-        GenerativeModel(), n_gr=30, design_matrix=design_categorical(n_gr=30)
-    )
-
-    parameters = [
-        el.parameter(
-            name=f"beta{i}",
-            family=tfd.Normal,
-            hyperparams=dict(
-                loc=el.hyper(f"mu{i}"), scale=el.hyper(f"sigma{i}", lower=0)
-            ),
-        )
-        for i in range(3)
-    ] + [
-        el.parameter(
-            name="sigma",
-            family=tfd.HalfNormal,
-            hyperparams=dict(scale=el.hyper("sigma3", lower=0)),
-        ),
-    ]
-
-    def r2(y, mu):
-        return tf.divide(
-            tf.math.reduce_variance(mu, axis=-1), tf.math.reduce_variance(y, axis=-1)
-        )
-
-    targets = [
-        el.quantiles(
-            f"y_gr{i}", probs=(0.25, 0.50, 0.75), loss=el.losses.MMD2(kernel="energy")
-        )
-        for i in range(3)
-    ] + [
-        el.quantiles(
-            "r2",
-            output=r2,
-            probs=(0.25, 0.50, 0.75),
-            loss=el.losses.MMD2(kernel="energy"),
-        )
-    ]
-
-    expert = {
-        "y_gr0": [0.64, 1.22, 1.89],
-        "y_gr1": [0.72, 1.39, 2.07],
-        "y_gr2": [0.76, 1.48, 2.22],
-        "r2": [0.07, 0.23, 0.61],
-    }
-
-    optimizer = tf.keras.optimizers.Adam(learning_rate=0.05)
-
-    initializer = el.initializer(
-        method="random",
-        iterations=32,
-        distribution=el.initializers.uniform(radius=2.0, mean=0.0),
-    )
-
-    eliobj = el.Elicit(
-        model=model,
-        parameters=parameters,
-        targets=targets,
-        optimizer=optimizer,
-        seeds=(2025,),
-        epochs=6,
-        initializer=initializer,
-    )
-
-    eliobj.fit(expert)
+    assert len(eliobj.results) != 0
 
 
 def test_invertible_network():
-    pytest.importorskip("scipy")
-
-    class GenerativeModel:
-        def __call__(self, prior_samples, design_matrix, n_gr):
-            # extract prior samples per parameter type
-            betas = prior_samples[:, :, :-1]
-            sigma = prior_samples[:, :, -1][:, :, None]
-            # linear predictor
-            mu = tf.matmul(betas, design_matrix, transpose_b=True)
-            # data-generating model
-            y = tfd.Normal(loc=mu, scale=sigma).sample()
-            # selected observations per group
-            (y_gr0, y_gr1, y_gr2) = (
-                y[:, :, i::] for i, j in zip([0, n_gr, 2 * n_gr], [n_gr, 2 * n_gr, -1])
-            )
-            return dict(y_gr0=y_gr0, y_gr1=y_gr1, y_gr2=y_gr2, mu=mu, y=y)
-
-    # design-matrix for three-level dummy-coded predictor
-    def design_categorical(n_gr):
-        incpt = [1] * 3
-        contrast_01 = [0, 1, 0]
-        contrast_02 = [0, 0, 1]
-        # contrast matrix
-        c = tf.stack([incpt, contrast_01, contrast_02], axis=-1)
-        # design matrix
-        x = tf.concat(
-            [tf.broadcast_to(c[i, :], (n_gr, c.shape[1])) for i in range(c.shape[0])],
-            axis=0,
-        )
-        return tf.cast(x, tf.float32)
-
-    model = partial(
-        GenerativeModel(), n_gr=30, design_matrix=design_categorical(n_gr=30)
-    )
-
-    parameters = [
-        el.parameter(
-            name=f"beta{i}",
-            family=tfd.Normal,
-            hyperparams=dict(
-                loc=el.hyper(f"mu{i}"), scale=el.hyper(f"sigma{i}", lower=0)
-            ),
-        )
-        for i in range(3)
-    ] + [
-        el.parameter(
-            name="sigma",
-            family=tfd.HalfNormal,
-            hyperparams=dict(scale=el.hyper("sigma3", lower=0)),
-        ),
-    ]
-
-    def r2(y, mu):
-        return tf.divide(
-            tf.math.reduce_variance(mu, axis=-1), tf.math.reduce_variance(y, axis=-1)
-        )
-
-    targets = [
-        el.quantiles(
-            f"y_gr{i}", probs=(0.25, 0.50, 0.75), loss=el.losses.MMD2(kernel="energy")
-        )
-        for i in range(3)
-    ] + [
-        el.quantiles(
-            "r2",
-            output=r2,
-            probs=(0.25, 0.50, 0.75),
-            loss=el.losses.MMD2(kernel="energy"),
-        )
-    ]
-
-    expert = {
-        "y_gr0": [0.64, 1.22, 1.89],
-        "y_gr1": [0.72, 1.39, 2.07],
-        "y_gr2": [0.76, 1.48, 2.22],
-        "r2": [0.07, 0.23, 0.61],
-    }
-
-    optimizer = tf.keras.optimizers.Adam(learning_rate=0.05)
-
-    initializer = el.initializer(
-        method="random",
-        iterations=32,
-        distribution=el.initializers.uniform(radius=2.0, mean=0.0),
-    )
-
-    eliobj = el.Elicit(
-        model=model,
-        parameters=parameters,
-        targets=targets,
-        optimizer=optimizer,
-        seeds=(2025,),
-        epochs=6,
-        initializer=initializer,
-    )
-
-    parameters_deep = [el.parameter(name=f"beta{i}") for i in range(3)] + [
-        el.parameter(name="sigma", lower=0),
-    ]
-
-    optimizer_deep = tf.keras.optimizers.Adam(learning_rate=0.001)
-
-    network = el.networks.NF(
-        inference_network=InvertibleNetwork,
-        network_specs=dict(
-            num_params=4,
-            num_coupling_layers=3,
-            coupling_design="affine",
-            coupling_settings={
-                "dropout": False,
-                "dense_args": {
-                    "units": 128,
-                    "activation": "relu",
-                    "kernel_regularizer": None,
-                },
-                "num_dense": 2,
-            },
-            permutation="fixed",
-        ),
-        base_distribution=el.networks.base_normal,
-    )
-    # copy existing eliobj
-    eliobj_deep = eliobj
-    # update eliobj
+    eliobj_deep = parametric_eliobj()
     eliobj_deep.update(
-        parameters=parameters_deep,
-        optimizer=optimizer_deep,
+        parameters={
+            **{f"beta{i}": el.prior() for i in range(3)},
+            "sigma": el.prior(lower=0.0),
+        },
+        optimizer=optax.adam(0.001),
         initializer=None,
-        network=network,
+        network=el.flow(),
     )
-
-    # fit updated eliobj
-    eliobj_deep.fit(expert)
+    eliobj_deep.fit(EXPERT)
 
     assert len(eliobj_deep.results) != 0

@@ -4,21 +4,17 @@ Unittests for specs.py module
 
 import inspect
 
+import jax
+import jax.numpy as jnp
 import numpy as np
+import numpyro.distributions as dist
 import pytest
-import tensorflow as tf
-import tensorflow_probability as tfp
 
 import elicito as el
-from elicito.parameters.bijections import (
-    DoubleBound,
-    LowerBound,
-    UpperBound,
-    identity,
-)
-from elicito.specs import Dtype, VariableType, hyper, parameter
+from elicito.specs import Dtype, VariableType, _name_priors, hyper, prior
+from elicito.types import Parameter
 
-tfd = tfp.distributions
+INF = float("inf")
 
 
 @pytest.mark.parametrize("dim", [1, 2, 3])
@@ -33,86 +29,106 @@ tfd = tfp.distributions
 )
 @pytest.mark.parametrize("x", [0.1, 10.0, 100.0, 0.4])
 def test_Dtype(x, vtype, dim, dim_exp):
-    dtype = Dtype(vtype, dim)
-
-    x_obs = dtype(x)
-
-    assert isinstance(x_obs, tf.Tensor)
-    assert x_obs.dtype == tf.float32
+    x_obs = Dtype(vtype, dim)(x)
+    assert isinstance(x_obs, jax.Array)
+    assert x_obs.dtype == jnp.float32
     assert x_obs.ndim == dim_exp
 
 
-def test_hyper_checks():
-    msg = "Lower must be either '-inf' or a float." "Other strings are not allowed."
+@pytest.mark.parametrize(
+    ("kwargs", "msg"),
+    [
+        (dict(lower="some_string"), "Lower must be either '-inf' or a float."),
+        (dict(upper="some_string"), "Upper must be either 'inf' or a float."),
+        (dict(lower=5, upper=1), "The value for 'lower' must be smaller"),
+        (dict(vtype="some_type"), "vtype must be either 'real', 'array'"),
+        (dict(vtype="array", dim=1), "For vtype='array', the 'dim' argument"),
+    ],
+)
+def test_hyper_rejects_invalid_arguments(kwargs, msg):
     with pytest.raises(ValueError, match=msg):
-        hyper("b0", lower="some_string", upper="inf")
-
-    msg = "Upper must be either 'inf' or a float." "Other strings are not allowed."
-    with pytest.raises(ValueError, match=msg):
-        hyper("b0", lower="-inf", upper="some_string")
-
-    msg = "The value for 'lower' must be smaller than the value for 'upper'."
-    with pytest.raises(ValueError, match=msg):
-        hyper("b0", lower=5, upper=1)
-
-    msg = (
-        "vtype must be either 'real', 'array', 'cov', 'cov2tril'. "  # type: ignore
-        "You provided vtype='some_type'."
-    )
-    with pytest.raises(ValueError, match=msg):
-        hyper("b0", vtype="some_type")
-
-    msg = "For vtype='array', the 'dim' argument must have a value greater 1."  # type: ignore
-    with pytest.raises(ValueError, match=msg):
-        hyper("b0", vtype="array", dim=1)
+        hyper("b0", **kwargs)
 
 
 @pytest.mark.parametrize(
-    "lower, upper, expected_name, expected_type",
-    [
-        (0, "inf", "softplusL", LowerBound),
-        ("-inf", 5, "softplusU", UpperBound),
-        (1, 5, "invlogit", DoubleBound),
-        ("-inf", "inf", "identity", identity),
-    ],
+    ("lower", "upper"), [(0.0, INF), (-INF, 5.0), (1.0, 5.0), (-INF, INF)]
 )
-def test_hyper_transformation(lower, upper, expected_name, expected_type):
+def test_hyper_transform_maps_into_the_bounds_and_back(lower, upper):
     x = hyper("b0", lower, upper)
+    raw = jnp.array([-5.0, 0.0, 5.0])
 
-    if expected_name != "identity":
-        assert isinstance(x["constraint"].__self__, expected_type)
-    else:
-        assert x["constraint"] == expected_type
-    assert x["constraint_name"] == expected_name
+    value = x["constraint"](raw)
 
-
-def test_parameter_checks():
-    msg = "'normal' family has no argument 'mu'. Check keys of " "'hyperparams' dict."
-    with pytest.raises(ValueError, match=msg):
-        parameter(
-            "b0",
-            family=tfd.Normal,
-            hyperparams=dict(mu=el.hyper("mu"), scale=el.hyper("scale")),
-        )
+    assert jnp.all((value > lower) & (value < upper))
+    np.testing.assert_allclose(x["unconstrain"](value), raw, atol=1e-4)
 
 
 @pytest.mark.parametrize(
-    "lower, upper, expected_name, expected_type",
+    ("family", "arg", "name"),
     [
-        (0, "inf", "softplusL", LowerBound),
-        ("-inf", 5, "softplusU", UpperBound),
-        (1, 5, "invlogit", DoubleBound),
-        ("-inf", "inf", "identity", identity),
+        (dist.Normal, "loc", "identity"),
+        (dist.Normal, "scale", "softplusL"),
+        (dist.HalfNormal, "scale", "softplusL"),
+        (dist.Gamma, "concentration", "softplusL"),
+        (dist.Gamma, "rate", "softplusL"),
+        (dist.Beta, "concentration1", "softplusL"),
+        (dist.Exponential, "rate", "softplusL"),
+        (dist.Weibull, "scale", "softplusL"),
+        (dist.BernoulliProbs, "probs", "invlogit"),
     ],
 )
-def test_parameter_transformation(lower, upper, expected_name, expected_type):
-    x = parameter("b0", lower=float(lower), upper=float(upper))
+def test_prior_takes_the_transform_from_the_family(family, arg, name):
+    hyp = prior(family, **{arg: "h"})["hyperparams"][arg]
+    support = family.arg_constraints[arg]
 
-    if expected_name != "identity":
-        assert isinstance(x["constraint"].__self__, expected_type)
-    else:
-        assert x["constraint"] == expected_type
-    assert x["constraint_name"] == expected_name
+    value = hyp["constraint"](jnp.array([-10.0, 0.0, 10.0]))
+
+    assert hyp["constraint_name"] == name
+    assert jnp.all(support.check(value))
+
+
+def test_prior_needs_bounds_for_a_dependent_constraint():
+    with pytest.raises(ValueError, match="'low'"):
+        prior(dist.Uniform, low="a", high="b")
+
+
+def test_prior_needs_bounds_for_a_family_without_constraints():
+    with pytest.raises(ValueError, match="TruncatedNormal"):
+        prior(dist.TruncatedNormal, loc="m", scale="s", low=0.0)
+
+
+def test_prior_accepts_explicit_bounds_for_a_family_without_constraints():
+    p = prior(
+        dist.TruncatedNormal,
+        loc=hyper("m", lower=-INF),
+        scale=hyper("s", lower=0.0),
+        low=0.0,
+    )
+    assert p["hyperparams"]["scale"]["constraint_name"] == "softplusL"
+
+
+def test_bounds_of_hyper_win_over_the_family():
+    hyp = prior(dist.Normal, scale=hyper("s", lower=1.0))["hyperparams"]["scale"]
+    assert jnp.all(hyp["constraint"](jnp.array([-10.0, 0.0])) > 1.0)
+
+
+def test_prior_rejects_an_argument_that_the_family_lacks():
+    with pytest.raises(ValueError, match="'mean'"):
+        prior(dist.Normal, mean="m")
+
+
+def test_prior_without_a_family_constrains_the_parameter():
+    p = prior(lower=0.0)
+    assert p["constraint_name"] == "softplusL"
+    assert jnp.all(p["constraint"](jnp.array([-10.0, 0.0])) > 0.0)
+
+
+def test_name_priors_keeps_the_order_and_sets_the_names():
+    priors = {
+        "sigma": prior(dist.HalfNormal, scale="s"),
+        "beta0": prior(dist.Normal, loc="m", scale="t"),
+    }
+    assert [p["name"] for p in _name_priors(priors)] == ["sigma", "beta0"]
 
 
 def test_initializer_defaults():
@@ -157,16 +173,6 @@ def test_initializer():
         )
 
 
-@pytest.mark.parametrize(
-    ("lower", "upper"), [(0, "inf"), ("-inf", 5), (1, 5), ("-inf", "inf")]
-)
-def test_hyper_unconstrain_inverts_the_constraint(lower, upper):
-    x = hyper("b0", lower, upper)
-    value = tf.constant([1.5, 2.0, 3.0])
-
-    assert np.allclose(x["unconstrain"](x["constraint"](value)), value, atol=1e-5)
-
-
 def test_custom_function_reads_the_signature():
     def func(y):
         return y + 1.0
@@ -183,8 +189,8 @@ def test_custom_function_reads_the_signature():
 
 def test_correlation_reads_its_output_if_the_model_gives_it():
     target = el.correlation("cor")
-    prior_samples = tf.zeros((1, 4, 2))
-    own = tf.ones((1, 4, 2))
+    prior_samples = jnp.zeros((1, 4, 2))
+    own = jnp.ones((1, 4, 2))
 
     out = el.targets.computation_target_quantities({}, prior_samples, [target])
     assert out["cor"] is prior_samples
@@ -192,3 +198,43 @@ def test_correlation_reads_its_output_if_the_model_gives_it():
         {"cor": own}, prior_samples, [target]
     )
     assert out["cor"] is own
+
+
+def test_flow_has_the_defaults_of_the_tutorials():
+    assert el.flow() == dict(num_layers=3, width=128, depth=2, act_norm=True)
+
+
+@pytest.mark.parametrize("option", ["num_layers", "width", "depth"])
+def test_flow_rejects_an_option_below_one(option):
+    with pytest.raises(ValueError, match=f"'{option}'"):
+        el.flow(**{option: 0})
+
+
+def test_the_fixed_attribute_is_the_fixed_entry():
+    param = Parameter("beta0", None, None, "identity", lambda x: x)
+    param.fixed["scale"] = 2.0
+
+    assert param["fixed"] == {"scale": 2.0}
+
+
+def test_a_hyperparameter_on_the_simplex_raises():
+    with pytest.raises(ValueError, match="(?s)simplex.*logits"):
+        _name_priors(
+            {
+                "k": el.prior(
+                    dist.CategoricalProbs, probs=el.hyper("p", vtype="array", dim=3)
+                )
+            }
+        )
+
+
+def test_a_vector_of_positive_values_takes_the_softplus():
+    [param] = _name_priors(
+        {
+            "w": el.prior(
+                dist.Dirichlet, concentration=el.hyper("a", vtype="array", dim=3)
+            )
+        }
+    )
+
+    assert param["hyperparams"]["concentration"]["constraint_name"] == "softplusL"

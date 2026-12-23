@@ -22,9 +22,8 @@
 #
 # The case study has three parts:
 #
-# 1. **Translate.** One call turns the PyMC model into a TensorFlow model.
-# 2. **Validate.** The two models give the same samples. The TensorFlow model
-#    is fast enough for an elicitation.
+# 1. **Translate.** One call turns the PyMC model into a JAX model.
+# 2. **Validate.** The two models give the same samples.
 # 3. **Elicit.** Two simulated experts give their knowledge about the
 #    number of pumps. `elicito` learns a prior from each expert. PyMC then
 #    fits the model with each prior.
@@ -32,44 +31,38 @@
 # **Main results**
 #
 # - The two models give the same distributions: the largest KS distance is
-#   0.015.
-# - The translated model draws 10 000 samples 10 to 20 times faster than
-#   PyMC.
-# - The elicited quantiles agree with the quantiles of both experts.
+#   0.014.
+# - The elicited Gamma priors give the quantiles of both experts.
 # - An expert who agrees with the data changes the posterior only a little.
-#   An expert who expects too much risk holds the posterior at the bound of
-#   the Uniform prior.
+#   With an expert who expects too much risk, the data move the posterior
+#   into the tail of the prior.
 #
-# > **Note:** the adapter needs Python 3.12 or later and the optional
-# > dependency `pymc`. Install it with `pip install "elicito[pymc]"`.
+# > **Note:** the adapter needs the optional dependency `pymc`. Install it
+# > with `pip install "elicito[pymc]"`.
 
 # %% tags=["hide"]
 import os
 
-os.environ["TF_ENABLE_ONEDNN_OPTS"] = "0"
-os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
 # mkdocs runs the notebook in the repository root; the data are next to it
 if os.path.isdir("docs/case-studies"):
     os.chdir("docs/case-studies")
 
 # %%
-import time
+import sys
 from typing import Any
 
+import jax
 import matplotlib.pyplot as plt
 import numpy as np
+import numpyro.distributions as dist
 import pymc as pm
 import pytensor.tensor as pt
-import tensorflow as tf
-import tensorflow_probability as tfp
 from scipy import stats
 
 import elicito as el
 from elicito.adapter import pymc as adapter_pymc
 
-tfd = tfp.distributions
-
-SEED = tf.constant([2013, 16], dtype=tf.int32)
+KEY = jax.random.fold_in(jax.random.key(2013), 16)
 DRAWS = 10_000
 TOL = 0.05  # largest KS distance D that shows agreement
 
@@ -198,6 +191,12 @@ plt.show()
 # \gamma^+ \sim \operatorname{Uniform}(0, 10), \qquad
 # \beta \sim \operatorname{Uniform}(0, 10).$$
 #
+# The book prior, Uniform(0, 10), is the reference. The elicited priors are
+# Gamma priors, $\gamma^+ \sim \operatorname{Gamma}(a_{\gamma}, b_{\gamma})$
+# and $\beta \sim \operatorname{Gamma}(a_{\beta}, b_{\beta})$, with shape $a$
+# and rate $b$. A Gamma prior has positive values only, as both parameters
+# must have. It has no upper bound.
+#
 # The book model predicts only the decisions $d_k$ of the observed trials.
 # An expert cannot easily state knowledge about single decisions. We
 # therefore add an output that an expert can observe: **the number of
@@ -206,6 +205,15 @@ plt.show()
 #
 # $$P(m) = A_{m+1}\,\theta_{m+1} + A_m (1 - \theta_m)\,p, \qquad
 # A_n = \prod_{i < n} (1 - \theta_i)(1 - p).$$
+#
+# The number of pumps mixes the plan of George with his consistency. A
+# second output measures the consistency alone: **the share of trials in
+# which George stops by himself within one pump of his plan**,
+#
+# $$\text{on plan} = \sum_{|m - \omega| < 1.5} A_{m+1}\,\theta_{m+1}.$$
+#
+# A consistent George (large $\beta$) stops near $\omega$ in many trials.
+# With $\beta$ near 0, he stops at random, and rarely near his plan.
 #
 # The PyMC model follows the rules of [Use a PyMC model][use-a-pymc-model]:
 # each input of a prior is a named `pm.Data` node.
@@ -221,51 +229,71 @@ K = 20  # the largest number of pumps of the output
 n = np.arange(1, K + 2)  # pump number n comes after n - 1 pumps
 BEFORE = np.tril(np.ones((K + 1, K + 1)), -1)  # BEFORE[n, i] = 1 if i < n
 SHIFT = np.eye(K + 1, k=-1)  # moves entry m - 1 to entry m
+NEAR = 1.5  # |m - omega| < 1.5: within one pump of the plan
 
 
-def uniform_prior(name: str) -> Any:
-    """Add a Uniform(0, 10) prior with pm.Data bounds to the model"""
-    lower = pm.Data(f"{name}_lower", 0.0)
-    upper = pm.Data(f"{name}_upper", 10.0)
-    return pm.Uniform(name, lower=lower, upper=upper)
+# the names of the two inputs of each prior family
+INPUTS = {"uniform": ("lower", "upper"), "gamma": ("shape", "rate")}
 
 
-with pm.Model() as model:
-    gammap = uniform_prior("gammap")
-    beta = uniform_prior("beta")
-    omega = pm.Deterministic("omega", -gammap / np.log(1 - BURST))
+def add_prior(name: str, family: str) -> Any:
+    """Add a Uniform(0, 10) or a Gamma(1, 1) prior with pm.Data inputs"""
+    if family == "uniform":
+        lower = pm.Data(f"{name}_lower", 0.0)
+        upper = pm.Data(f"{name}_upper", 10.0)
+        return pm.Uniform(name, lower=lower, upper=upper)
+    shape = pm.Data(f"{name}_shape", 1.0)
+    rate = pm.Data(f"{name}_rate", 1.0)
+    return pm.Gamma(name, alpha=shape, beta=rate)
 
-    # the decisions of the observed trials
-    theta_k = pm.math.invlogit(beta * (k - omega))
-    pm.Bernoulli("djk", p=theta_k, observed=d)
 
-    # the number of pumps in one trial
-    theta_n = pm.math.invlogit(beta * (n - omega))
-    log_go_on = pt.log(pt.clip(1 - theta_n, 1e-12, 1.0)) + np.log(1 - BURST)
-    alive = pt.exp((BEFORE * log_go_on[..., None, :]).sum(axis=-1))  # A_n
-    stop = alive * theta_n
-    burst = alive * (1 - theta_n) * BURST
-    p_pumps = stop + (SHIFT * burst[..., None, :]).sum(axis=-1)
-    p_pumps = pm.Deterministic("p_pumps", p_pumps / p_pumps.sum(axis=-1, keepdims=True))
-    pm.Deterministic("pumps", pm.Categorical.dist(p=p_pumps))
+def bart_model(family: str) -> pm.Model:
+    """Build the BART model with priors of one family"""
+    with pm.Model() as bart:
+        gammap = add_prior("gammap", family)
+        beta = add_prior("beta", family)
+        omega = pm.Deterministic("omega", -gammap / np.log(1 - BURST))
+
+        # the decisions of the observed trials
+        theta_k = pm.math.invlogit(beta * (k - omega))
+        pm.Bernoulli("djk", p=theta_k, observed=d)
+
+        # the number of pumps in one trial
+        theta_n = pm.math.invlogit(beta * (n - omega))
+        log_go_on = pt.log(pt.clip(1 - theta_n, 1e-12, 1.0)) + np.log(1 - BURST)
+        alive = pt.exp((BEFORE * log_go_on[..., None, :]).sum(axis=-1))  # A_n
+        stop = alive * theta_n
+        burst = alive * (1 - theta_n) * BURST
+        total = stop + (SHIFT * burst[..., None, :]).sum(axis=-1)
+        p_pumps = total / total.sum(axis=-1, keepdims=True)
+        p_pumps = pm.Deterministic("p_pumps", p_pumps)
+        pm.Deterministic("pumps", pm.Categorical.dist(p=p_pumps))
+
+        # a stop at decision n comes after n - 1 pumps
+        near_plan = pt.abs(n - 1 - omega) < NEAR
+        on_plan = (stop * near_plan).sum(axis=-1) / total.sum(axis=-1)
+        pm.Deterministic("on_plan", on_plan)
+    return bart
+
+
+model = bart_model("gamma")  # elicito learns its Gamma priors
+book_model = bart_model("uniform")  # the book prior, the reference
 
 # %% [markdown]
-# ## From PyMC to TensorFlow
+# ## From PyMC to JAX
 #
 # `adapter_pymc.parameters` lists the priors that `elicito` reads.
 # `adapter_pymc.model` returns the translated model. It returns each
 # observed variable and each `pm.Deterministic` by name: here `djk`,
-# `omega` and `pumps`.
+# `omega`, `pumps` and `on_plan`.
 
 # %%
-print([(p["name"], p["family"].__name__) for p in adapter_pymc.parameters(model)])
-
 generative_model = adapter_pymc.model(model)()
 
 # %% [markdown]
 # ## Do the two models agree?
 #
-# Both models get the same priors. The TensorFlow model and `pm.draw` each
+# Both models get the same priors. The JAX model and `pm.draw` each
 # draw 10 000 samples. If the translation is correct, the two samples come
 # from the same distribution.
 #
@@ -276,52 +304,51 @@ generative_model = adapter_pymc.model(model)()
 
 
 # %% tags=["hide"]
-def sample_priors(pymc_model: Any, draws: int, seed: Any) -> Any:
-    """Sample the priors of a PyMC model in TensorFlow, shape (1, draws, P)"""
+def sample_priors(pymc_model: Any, draws: int, key: Any) -> dict[str, Any]:
+    """Sample the priors of a PyMC model with NumPyro, by parameter name"""
     parameters = adapter_pymc.parameters(pymc_model)
-    seeds = tfp.random.split_seed(seed, n=len(parameters))
-    columns = []
-    for parameter, param_seed in zip(parameters, seeds):
+    keys = jax.random.split(key, len(parameters))
+    samples = {}
+    for (name, parameter), param_key in zip(parameters.items(), keys):
         args = {
             arg: float(pymc_model[hyper["name"]].get_value())
             for arg, hyper in parameter["hyperparams"].items()
         }
-        columns.append(parameter["family"](**args).sample(draws, seed=param_seed))
-    return tf.stack(columns, axis=-1)[None]
+        samples[name] = parameter["family"](**args).sample(param_key, (draws,))
+    return samples
 
 
-OUTPUTS = ("omega", "pumps", "djk")
-seed_priors, seed_model = tfp.random.split_seed(SEED)
-prior_samples = sample_priors(model, DRAWS, seed_priors)
-tf_out = generative_model(prior_samples, seed=seed_model)
+OUTPUTS = ("omega", "pumps", "on_plan", "djk")
+key_priors, key_model = jax.random.split(KEY)
+prior_samples = sample_priors(model, DRAWS, key_priors)
+# the translated model computes one draw; jax.vmap runs it for every draw
+forward = jax.jit(jax.vmap(lambda p, k: generative_model(**p, key=k)))
+model_keys = jax.random.split(key_model, DRAWS)
+jax_out = forward(prior_samples, model_keys)
 pm_out = pm.draw([model[name] for name in OUTPUTS], draws=DRAWS, random_seed=1)
 
 # float32 and float64 differ in the last digits: round both, in float64
 samples = {
     name: {
-        "TensorFlow": np.asarray(tf_out[name][0], dtype=float)
-        .reshape(DRAWS, -1)
-        .round(6),
+        "JAX": np.asarray(jax_out[name], dtype=float).reshape(DRAWS, -1).round(6),
         "PyMC": np.asarray(pm_values, dtype=float).reshape(DRAWS, -1).round(6),
     }
     for name, pm_values in zip(OUTPUTS, pm_out)
 }
 distance = {
     name: max(
-        stats.ks_2samp(
-            pair["TensorFlow"][:, j], pair["PyMC"][:, j], method="asymp"
-        ).statistic
+        stats.ks_2samp(pair["JAX"][:, j], pair["PyMC"][:, j], method="asymp").statistic
         for j in range(pair["PyMC"].shape[1])
     )
     for name, pair in samples.items()
 }
 
-print(f"{'output':<8}{'TensorFlow mean, sd':>22}{'PyMC mean, sd':>18}{'D':>8}")
+print(f"{'output':<8}{'JAX mean, sd':>22}{'PyMC mean, sd':>18}{'D':>8}")
 for name, pair in samples.items():
-    tf_stats, pm_stats = (
+    jax_stats, pm_stats = (
         f"{values.mean():.2f}, {values.std():.2f}" for values in pair.values()
     )
-    print(f"{name:<8}{tf_stats:>22}{pm_stats:>18}{distance[name]:>8.3f}")
+    print(f"{name:<8}{jax_stats:>22}{pm_stats:>18}{distance[name]:>8.3f}")
 assert max(distance.values()) < TOL
 
 # %% tags=["remove_input"]
@@ -361,64 +388,10 @@ fig.tight_layout()
 plt.show()
 
 # %% [markdown]
-# The distributions of the two models overlap. $\omega$ is uniform because
-# its prior, $\gamma^+ \sim \operatorname{Uniform}(0, 10)$, is uniform.
-#
-# ## How fast is the translated model?
-#
-# During the elicitation, `elicito` runs the model at each step of the
-# search. A fast model is therefore important. We time one forward pass of
-# 10 000 samples. Each model runs once before the timing, so the time does
-# not include the compilation.
-#
-# PyMC draws one sample per call of its compiled function. The TensorFlow
-# model draws all samples in one call.
-
-# %% tags=["hide"]
-REPEATS = 5
-
-draw_pymc = pm.compile([], [model[name] for name in OUTPUTS], random_seed=1)
-
-
-def run_pymc() -> None:
-    """Draw DRAWS samples with the compiled PyMC function"""
-    for _ in range(DRAWS):
-        draw_pymc()
-
-
-def run_tensorflow() -> None:
-    """Draw DRAWS samples with the translated model"""
-    out = generative_model(prior_samples, seed=seed_model)
-    _ = [value.numpy() for value in out.values()]
-
-
-seconds = {}
-for label, run in (("TensorFlow", run_tensorflow), ("PyMC", run_pymc)):
-    run()  # warm-up
-    times = []
-    for _ in range(REPEATS):
-        start = time.perf_counter()
-        run()
-        times.append(time.perf_counter() - start)
-    seconds[label] = float(np.median(times))
-
-# %% tags=["remove_input"]
-fig, ax = plt.subplots(figsize=(7, 1.8))
-labels = list(seconds)
-ax.barh(labels, list(seconds.values()), color=[BLUE, ORANGE], height=0.5)
-for i, value in enumerate(seconds.values()):
-    ax.text(value, i, f"  {value:.2f} s", va="center")
-ax.set(
-    xlabel=f"seconds for {DRAWS:,} draws (median of {REPEATS})",
-    xlim=(0, 1.25 * max(seconds.values())),
-)
-ax.grid(axis="y", visible=False)
-ax.invert_yaxis()
-plt.show()
-
-# %% [markdown]
-# The translated model is 10 to 20 times faster. The exact times depend on
-# the computer and its load.
+# The distributions of the two models overlap. The check uses the Gamma
+# model with its start values, Gamma(1, 1) for both parameters. $\omega$ is
+# $\gamma^+$ times a constant, so it has the shape of the Gamma(1, 1)
+# prior: an exponential distribution.
 #
 # ## Two simulated experts
 #
@@ -427,41 +400,58 @@ plt.show()
 #
 # | Expert | $\gamma^+$ | $\beta$ | Description |
 # | :-- | :-- | :-- | :-- |
-# | A | Uniform(0.3, 0.8) | Uniform(0.5, 1.5) | agrees with the data |
-# | B | Uniform(1, 2) | Uniform(0.5, 1.5) | expects more risk |
+# | A | Gamma(14.5, 26.4) | Gamma(12, 12) | agrees with the data |
+# | B | Gamma(27, 18) | Gamma(12, 12) | expects more risk |
 #
-# Each expert gives quantiles of two quantities:
+# Expert A expects $\gamma^+$ near 0.55 (sd 0.14), expert B near 1.5 (sd
+# 0.29). Both expect $\beta$ near 1 (sd 0.29).
+#
+# Each expert gives quantiles of three quantities:
 #
 # - **number of pumps:** "In one trial, how many times does George pump?"
 # - **$\omega$:** "How many pumps does George plan to make?"
+# - **on plan:** "In how many of 100 trials does George stop by himself
+#   within one pump of his plan?" The expert answers with a share: 30 of
+#   100 trials is 0.3.
 #
 # The expert answers each question with the 10 %, 25 %, 50 %, 75 % and
 # 90 % quantiles. For the 10 % quantile, the question is: "Give a value
 # that is too low with a probability of 10 %."
 #
-# The number of pumps alone is not sufficient. With the pumps alone,
-# `elicito` can learn a prior with negative $\gamma^+$ and $\beta$. This
-# prior also gives the quantiles of the expert, but a negative risk
-# propensity has no meaning. $\omega$ is a model quantity, not an
-# observation. A real expert can still answer the question "How many pumps
-# does George plan to make?".
+# The number of pumps alone is not sufficient. Many pairs of $\gamma^+$
+# and $\beta$ give the same number of pumps. A fit with the pumps question
+# alone shows it: for expert B, three replications match the quantiles of
+# the pumps, but they learn a mean of $\beta$ of 0.56, 1.42 and 31.3.
+# $\omega$ is a model quantity, not an observation. A real expert can still
+# answer the question "How many pumps does George plan to make?".
+#
+# $\omega$ depends on $\gamma^+$ only. The question about $\omega$ fixes
+# the risk propensity; the question "on plan" gives the information about
+# the consistency $\beta$.
+#
+# A negative risk propensity or consistency has no meaning. The Gamma
+# priors put this known fact into the prior: they have positive values
+# only. `elicito` reads the priors from the PyMC model, so no prior needs
+# to be changed.
 
 # %%
+# dist.Gamma(shape, rate)
 EXPERTS = {
-    "Expert A": {"gammap": tfd.Uniform(0.3, 0.8), "beta": tfd.Uniform(0.5, 1.5)},
-    "Expert B": {"gammap": tfd.Uniform(1.0, 2.0), "beta": tfd.Uniform(0.5, 1.5)},
+    "Expert A": {"gammap": dist.Gamma(14.5, 26.4), "beta": dist.Gamma(12.0, 12.0)},
+    "Expert B": {"gammap": dist.Gamma(27.0, 18.0), "beta": dist.Gamma(12.0, 12.0)},
 }
 
 PROBS = (0.1, 0.25, 0.5, 0.75, 0.9)
 targets = [
     el.quantiles("pumps", probs=PROBS),
     el.quantiles("omega", probs=PROBS),
+    el.quantiles("on_plan", probs=PROBS),
 ]
 
 # %%
 fits = {}
 for expert, ground_truth in EXPERTS.items():
-    eliobj = el.Elicit(model, targets, seeds=(1, 2, 3), epochs=400, verbose=False)
+    eliobj = el.Elicit(model, targets, seeds=(1, 2, 3), epochs=1200, verbose=False)
     fits[expert] = eliobj.fit(
         el.expert.simulator(ground_truth=ground_truth, num_samples=10_000)
     )
@@ -475,6 +465,17 @@ for expert, ground_truth in EXPERTS.items():
 # Different priors can give the same quantiles. The learned prior can
 # therefore differ from the prior of the simulated expert, and the
 # elicitation is still correct.
+#
+# The learned priors of $\gamma^+$ match the experts: mean 0.55 and sd
+# 0.15 for expert A, mean 1.51 and sd 0.29 for expert B. The learned prior
+# of $\beta$ is narrower than the Gamma(12, 12) of the simulated experts:
+# sd 0.19 and 0.17, against 0.29. A consistent George stops near his plan
+# in about the same share of trials for any large $\beta$. The answers
+# therefore say little about large values of $\beta$.
+#
+# `elicito` runs three replications, one for each seed. For both experts,
+# all three replications agree with the expert. We use the replication with
+# the lowest loss.
 
 # %% tags=["remove_input"]
 for expert, fit in fits.items():
@@ -486,46 +487,63 @@ for expert, fit in fits.items():
     plt.show()
 
 # %% [markdown]
-# A Uniform prior has two bounds. The search can return them in the wrong
-# order, for example a lower bound of 0.8 and an upper bound of 0.3. The
-# samples are then the same, but PyMC needs `lower < upper`. We therefore
-# sort each pair of bounds. We use the replication with the lowest loss.
+# The table lists the inputs of each prior: the bounds of the Uniform book
+# prior, the shape and the rate of each elicited Gamma prior.
 
 # %%
 PARAMETERS = ("gammap", "beta")
 
 
-def bounds(fit: Any) -> dict[str, tuple[float, float]]:
-    """Return the sorted Uniform bounds of each parameter, best replication"""
+def gamma_inputs(fit: Any) -> dict[str, tuple[float, float]]:
+    """Return the shape and the rate of each Gamma prior, best replication"""
     values = fit.hyperparameters()
     return {
-        name: tuple(sorted((values[f"{name}_lower"], values[f"{name}_upper"])))
-        for name in PARAMETERS
+        name: (values[f"{name}_shape"], values[f"{name}_rate"]) for name in PARAMETERS
     }
 
 
-PRIORS = {"Book": {name: (0.0, 10.0) for name in PARAMETERS}}
-PRIORS |= {expert: bounds(fit) for expert, fit in fits.items()}
+# each prior: its family, and the two inputs of each parameter
+PRIORS = {"Book": ("uniform", {name: (0.0, 10.0) for name in PARAMETERS})}
+PRIORS |= {expert: ("gamma", gamma_inputs(fit)) for expert, fit in fits.items()}
+
+print(f"{'prior':<10}{'family':<9}{'gammap':>14}{'beta':>14}")
+for label, (family, prior) in PRIORS.items():
+    print(
+        f"{label:<10}{family:<9}"
+        + "".join(f"{f'{a:.2f}, {b:.2f}':>14}" for a, b in prior.values())
+    )
 
 # %% [markdown]
 # ## From prior to posterior
 #
 # We now give each elicited prior back to the PyMC model with
 # `pm.set_data`. PyMC then fits the model to George's data. The book prior,
-# Uniform(0, 10), is the reference.
+# Uniform(0, 10), is the reference: it uses the same model with Uniform
+# priors.
 
 # %%
+MODELS = {"uniform": book_model, "gamma": model}
+
 posteriors = {}
-for label, prior in PRIORS.items():
-    with model:
+for label, (family, prior) in PRIORS.items():
+    with MODELS[family]:
         pm.set_data(
             {
                 f"{name}_{side}": value
                 for name, pair in prior.items()
-                for side, value in zip(("lower", "upper"), pair)
+                for side, value in zip(INPUTS[family], pair)
             }
         )
-        idata = pm.sample(1000, tune=1000, chains=4, random_seed=1, progressbar=True)
+        # JAX runs threads; forkserver starts the chains without os.fork().
+        # Windows has no forkserver, and spawn does not fork either.
+        idata = pm.sample(
+            1000,
+            tune=1000,
+            chains=4,
+            random_seed=1,
+            progressbar=False,
+            mp_ctx="spawn" if sys.platform == "win32" else "forkserver",
+        )
     posteriors[label] = idata.posterior
 
 print(f"{'prior':<10}{'parameter':<10}{'mean':>6}{'90 % interval':>16}")
@@ -544,10 +562,13 @@ SYMBOL = {"gammap": r"$\gamma^+$", "beta": r"$\beta$"}
 fig, axs = plt.subplots(len(PARAMETERS), len(PRIORS), figsize=(9, 4.5), sharex="row")
 for row, name in enumerate(PARAMETERS):
     grid = np.linspace(*X_RANGE[name], 1000)
-    for col, (label, prior) in enumerate(PRIORS.items()):
+    for col, (label, (family, prior)) in enumerate(PRIORS.items()):
         ax = axs[row, col]
-        lower, upper = prior[name]
-        prior_density = stats.uniform(lower, upper - lower).pdf(grid)
+        a, b = prior[name]
+        if family == "uniform":
+            prior_density = stats.uniform(a, b - a).pdf(grid)
+        else:
+            prior_density = stats.gamma(a, scale=1 / b).pdf(grid)
         ax.fill_between(grid, prior_density, color=GREY, alpha=0.3, lw=0)
         ax.plot(grid, prior_density, color=GREY, lw=1.5, label="prior")
         ax.hist(
@@ -569,14 +590,14 @@ fig.tight_layout()
 plt.show()
 
 # %% [markdown]
-# - **Book prior and expert A.** The posteriors of $\gamma^+$ are almost
-#   the same (mean 0.70 and 0.67). The data have 284 decisions, so they
-#   dominate a prior that agrees with them. The prior of $\beta$ from expert
-#   A is zero below 0.71. The posterior is therefore zero there too.
-# - **Expert B.** The posterior of $\gamma^+$ stays at the lower bound 1
-#   (90 % interval 0.99 to 1.14). The data cannot move it past the bound.
-#   The posterior of $\beta$ moves down to 0.36 instead: the model now
-#   explains George's few pumps with less consistent behaviour.
+# - **Book prior and expert A.** The posteriors are almost the same: mean
+#   0.70 and 0.67 for $\gamma^+$, 0.74 and 0.81 for $\beta$. The data have
+#   284 decisions, so they dominate a prior that agrees with them.
+# - **Expert B.** Expert B expects $\gamma^+$ near 1.5. The posterior mean
+#   is 0.70 (90 % interval 0.63 to 0.76), as with the book prior. The
+#   posterior lies in the left tail of the prior: the expert and the data
+#   disagree. A Gamma prior has no upper bound, so the data can move the
+#   posterior far from the prior.
 #
 # ## Does the model fit the data?
 #
@@ -608,24 +629,29 @@ fig.tight_layout()
 plt.show()
 
 # %% [markdown]
-# The three panels show the same misfit. George never stops before the
-# first pump, but the model predicts a median of 6 to 11 such trials. And
+# All three priors show the same misfit. George never stops before the
+# first pump, but the model predicts a median of 6 or 7 such trials. And
 # George stops after one pump in 33 trials, more than the 90 % interval
-# allows. With expert B,
-# the model also predicts too few trials with 3 pumps: 24 are observed.
+# allows.
+#
+# Expert B does not add a misfit. The data moved its posterior to the
+# posterior of the book prior, so the predictions are almost the same.
 #
 # ## Takeaways
 #
 # - **Translation.** One call translates the PyMC model. The largest KS
-#   distance of the three outputs is 0.015.
-# - **Speed.** The translated model is 10 to 20 times faster than PyMC.
+#   distance of the four outputs is 0.014.
 # - **Elicitation.** Check the elicited quantiles against the quantiles of
 #   the expert. Different priors can give the same quantiles.
 # - **Posterior predictive check.** No prior repairs a misfit of the
 #   model: George's trials with 0 and 1 pumps.
-# - **Uniform priors.** A Uniform prior is a strong statement. The data
-#   cannot move the posterior past its bounds. A wrong expert then gives a
-#   wrong posterior.
+# - **Gamma priors.** A Gamma prior has no upper bound. With a wrong
+#   expert, the data move the posterior into the tail of the prior. Compare
+#   the posterior with the prior: a posterior in the tail shows that the
+#   expert and the data disagree.
+# - **Known facts.** Put what is known for sure into the prior family, for
+#   example a positive $\gamma^+$ and $\beta$. The questions to the expert
+#   may not rule out impossible values.
 #
 # ## Appendix
 #
@@ -639,7 +665,7 @@ import importlib.metadata
 import sys
 
 print(f"Python {sys.version.split()[0]}")
-for package in ("elicito", "pymc", "tensorflow", "tensorflow-probability"):
+for package in ("elicito", "pymc", "jax", "numpyro"):
     print(f"{package} {importlib.metadata.version(package)}")
 
 # %% [markdown]

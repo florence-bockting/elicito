@@ -8,11 +8,10 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 import cma  # type: ignore [import-untyped]
+import jax.numpy as jnp
 import numpy as np
-import tensorflow as tf
 
 from elicito._progress import ProgressTable
-from elicito.losses import spread_penalty
 from elicito.optimizers import search
 from elicito.optimizers.search import (
     MIN_SEARCH_SAMPLES,
@@ -23,7 +22,6 @@ from elicito.optimizers.search import (
     variable_names,
 )
 from elicito.parameters import methods
-from elicito.parameters._base import hyperparameter_values
 from elicito.types import ExpertDict, Parameter, Target, Trainer
 
 if TYPE_CHECKING:
@@ -43,9 +41,31 @@ DEFAULT_SIGMA0 = 0.5
 # Value of `Elicit(optimizer=...)` that selects the CMA-ES fitter
 CMAES = "cmaes"
 
+# A run of `cma_training` that gains less than STALL_GAIN (a share of its best
+# loss) in STALL_GENERATIONS generations has stalled, and restarts. Measured on
+# the PyMC guide (issue #73): 0 of 10 seeds failed, against 2 of 10 without
+# restarts.
+STALL_GENERATIONS = 10
+STALL_GAIN = 0.01
+
+
+def _stalled(run_best: list[float]) -> bool:
+    """Tell if a run gained less than STALL_GAIN in STALL_GENERATIONS generations"""
+    if len(run_best) <= STALL_GENERATIONS:
+        return False
+    old = run_best[-STALL_GENERATIONS - 1]
+    return bool(old - run_best[-1] < STALL_GAIN * abs(old))
+
+
+def _restart_seed(seed: int, restart: int) -> int:
+    """Seed of the cma sampler in one restart, distinct from every other run"""
+    state = np.random.SeedSequence([int(seed), restart]).generate_state(1)[0]
+    # cma reads a seed of 0 as "draw a random seed"
+    return int(state) % (2**32 - 1) + 1
+
 
 def cma_search(  # noqa: PLR0913
-    expert_elicited_statistics: dict[str, tf.Tensor],
+    expert_elicited_statistics: dict[str, Any],
     parameters: list[Parameter],
     trainer: Trainer,
     model: Callable[..., Any],
@@ -132,7 +152,8 @@ def cma_search(  # noqa: PLR0913
     # can be worse than a point seen before. Keep the best usable point.
     best: dict[str, Any] = {"value": PENALTY, "values": None}
 
-    scorer = search.compile_score(
+    # the candidates of a generation are scored in one call
+    scores = search.compile_batch_score(
         expert_elicited_statistics=expert_elicited_statistics,
         parameters=parameters,
         trainer=search_trainer,  # type: ignore [arg-type]
@@ -142,18 +163,17 @@ def cma_search(  # noqa: PLR0913
         seed=seed,
     )
 
-    def objective(values: Any) -> float:
-        value = float(scorer(dict(zip(names, values))))
-        if value < best["value"]:
-            best["value"] = value
-            best["values"] = np.array(values, dtype=np.float64)
-        return value
-
     strategy = cma.CMAEvolutionStrategy(centre, 1.0 / SIGMA_FRACTION, options)
     used = 0
     while used < max_evals and not strategy.stop():
         candidates = strategy.ask()
-        losses = [objective(candidate) for candidate in candidates]
+        losses = [
+            float(value) for value in scores([dict(zip(names, c)) for c in candidates])
+        ]
+        for candidate, value in zip(candidates, losses):
+            if value < best["value"]:
+                best["value"] = value
+                best["values"] = np.array(candidate, dtype=np.float64)
         used += len(candidates)
         strategy.tell(candidates, losses)
 
@@ -268,8 +288,8 @@ def _step_size(
     return 1.0, stds
 
 
-def cma_training(  # noqa: PLR0913, PLR0915
-    expert_elicited_statistics: dict[str, tf.Tensor],
+def cma_training(  # noqa: PLR0912, PLR0913, PLR0915
+    expert_elicited_statistics: dict[str, Any],
     prior_model_init: Any,
     trainer: Trainer,
     optimizer: dict[str, Any],
@@ -294,9 +314,18 @@ def cma_training(  # noqa: PLR0913, PLR0915
     not bounded. Every candidate is scored on the same seed, so two candidates
     differ only in their hyperparameters.
 
+    A run that stops, or that gains less than 1 % of its best loss in 10
+    generations, starts again at the same start value, with twice the
+    population (IPOP-CMA-ES). The runs share the budget. A larger population
+    sees more of the loss surface, so a later run can leave a basin or a flat
+    region that an earlier run stayed in.
+
     The two return values have the same structure as those of
-    ``sgd_training``, with one generation in the place of one epoch. The
-    gradient history is empty.
+    ``sgd_training``, with one generation of the first run in the place of
+    one epoch. A generation of a restart, with a larger population, adds one
+    point for each population of the first run. Each history point is the
+    best point found so far. All replications then have the same number of
+    history points. The gradient history is empty.
 
     Parameters
     ----------
@@ -304,7 +333,7 @@ def cma_training(  # noqa: PLR0913, PLR0915
         Elicited statistics of the expert.
 
     prior_model_init
-        Initialized prior model. Its variables hold the start value.
+        Initialized prior model. Its trainable values hold the start value.
 
     trainer
         Settings for the optimization phase. ``epochs`` is read as the budget
@@ -313,7 +342,8 @@ def cma_training(  # noqa: PLR0913, PLR0915
     optimizer
         Settings of the search. ``sigma0`` is the first step size, on the
         unconstrained scale. ``popsize`` is the number of candidates in one
-        generation; the CMA-ES rule is used if it is not given.
+        generation of the first run; the CMA-ES rule is used if it is not
+        given. ``restarts=False`` gives one run, without restarts.
 
     model
         Generative model.
@@ -343,16 +373,11 @@ def cma_training(  # noqa: PLR0913, PLR0915
         Results of the best point found (results).
 
     """
-    tf.random.set_seed(seed)
-
     prior_model = prior_model_init
     method = methods.get_method(trainer["method"])
     res_dict = method.new_history(prior_model, parameters)
-    # the same objects during the whole run, so an assignment reaches the
-    # prior model
-    variables = method.trainable_variables(prior_model)
-
-    start = [float(var.numpy()) for var in variables]
+    names = variable_names(method.trainable_variables(prior_model))
+    start = [float(prior_model.init_priors[name]) for name in names]
     budget = int(trainer["epochs"])
 
     options: dict[str, Any] = {
@@ -369,45 +394,36 @@ def cma_training(  # noqa: PLR0913, PLR0915
     # name, so a partial `sigma0` overrides the box one coordinate at a time
     sigma0, stds = _step_size(
         optimizer.get("sigma0", default_sigma0),
-        variable_names(variables),
+        names,
         default_sigma0,
     )
     if stds is not None:
         options["CMA_stds"] = stds
 
-    def assign(values: Any) -> None:
-        for var, value in zip(variables, values):
-            var.assign(tf.constant(float(value), dtype=var.dtype))
-
-    # traced once, then re-used. The graph reads the variables, so `assign`
-    # reaches the next simulation.
-    run = search.compile_evaluate(
-        prior_model, model, targets, expert_elicited_statistics, seed
-    )
+    def as_values(vector: Any) -> dict[str, Any]:
+        """One trainable value per hyperparameter, out of a CMA-ES vector"""
+        return {
+            name: jnp.asarray(float(value), dtype=jnp.float32)
+            for name, value in zip(names, vector)
+        }
 
     kappa = trainer.get("kappa", 0.0)
     hyper_penalty = trainer.get("penalty")
 
-    def objective(values: Any) -> tuple[float, dict[str, Any]]:
-        assign(values)
-        value, output = search.evaluate(
-            prior_model=prior_model,
-            expert_elicited_statistics=expert_elicited_statistics,
-            model=model,
-            targets=targets,
-            seed=seed,
-            run=run,
-        )
-        # the penalty enters the score of the search, not the recorded loss.
-        # A failed point already carries the PENALTY sentinel, and must keep
-        # its order against the usable points.
-        if value < PENALTY:
-            if kappa:
-                value += kappa * float(spread_penalty(output["prior_samples"]))
-            if hyper_penalty is not None:
-                hyper = hyperparameter_values(variables, parameters)
-                value += float(hyper_penalty(hyper))
-        return value, output
+    # compiled once: the batch scores the candidates of a generation, the
+    # single run gives the full outputs of the returned point
+    batch = search.compile_batch_evaluate(
+        prior_model,
+        model,
+        targets,
+        expert_elicited_statistics,
+        seed,
+        hyper_penalty=hyper_penalty,
+        parameters=parameters,
+    )
+    run = search.compile_evaluate(
+        prior_model, model, targets, expert_elicited_statistics, seed
+    )
 
     total_losses = []
     component_losses = []
@@ -425,46 +441,90 @@ def cma_training(  # noqa: PLR0913, PLR0915
         loss=float("nan"),
     )
 
-    strategy = cma.CMAEvolutionStrategy(start, sigma0, options)
-    used = 0
-    while used < budget and not strategy.stop():
-        generation_time_start = time.time()
-
-        candidates = strategy.ask()
-        losses = []
-        leader: dict[str, Any] = {"value": None, "values": None, "output": None}
-        for candidate in candidates:
-            value, output = objective(candidate)
-            losses.append(value)
-            if leader["value"] is None or value < leader["value"]:
-                leader = {"value": value, "values": candidate, "output": output}
-            if value < best["value"]:
-                best = {
-                    "value": value,
-                    "values": np.array(candidate, dtype=np.float64),
-                    "output": output,
-                }
-        used += len(candidates)
-        strategy.tell(candidates, losses)
-
-        # the history point is the best candidate of this generation. Its
-        # loss and its hyperparameter values then describe the same point.
-        assign(leader["values"])
-        method.record_epoch(
-            res_dict, leader["output"]["prior_samples"], variables, parameters
-        )
+    def record(point: dict[str, Any], seconds: float) -> None:
+        """Add one history point. Its loss and its values describe one point."""
+        # the parametric method records the values only; CMA-ES never
+        # trains a deep prior, so no prior samples are needed here
+        method.record_epoch(res_dict, None, as_values(point["values"]), parameters)
         # the history keeps the score of the search, not the raw loss. A
         # point whose forward simulation overflows carries a small raw loss,
         # and would else read as progress.
-        total_losses.append(tf.cast(leader["value"], leader["output"]["loss"].dtype))
-        component_losses.append(leader["output"]["loss_component"])
-        penalties.append(spread_penalty(leader["output"]["prior_samples"]))
-        time_per_epoch.append(time.time() - generation_time_start)
+        total_losses.append(jnp.asarray(point["value"], dtype=jnp.float32))
+        component_losses.append(point["loss_component"])
+        penalties.append(point["penalty"])
+        time_per_epoch.append(seconds)
+
+    restarts = bool(optimizer.get("restarts", True))
+    strategy = cma.CMAEvolutionStrategy(start, sigma0, options)
+    # evaluations per history point: the population of the first run
+    step = strategy.popsize
+    used = 0
+    restart = 0
+    # best score of the current run after each of its generations
+    run_best: list[float] = []
+    while used < budget:
+        # without restarts, a stalled run goes on, as one run always did
+        if strategy.stop() or (restarts and _stalled(run_best)):
+            # IPOP: start again with twice the population. A restart whose
+            # first generation does not fit into the budget is not started.
+            popsize = 2 * strategy.popsize
+            if not restarts or budget - used < popsize:
+                break
+            restart += 1
+            options = {
+                **options,
+                "popsize": popsize,
+                "maxfevals": budget - used,
+                "seed": _restart_seed(seed, restart),
+            }
+            strategy = cma.CMAEvolutionStrategy(start, sigma0, options)
+            run_best = []
+        # the first run may end one generation past the budget, as it always
+        # did. A restart has larger generations, so it ends inside the budget.
+        if restart and budget - used < strategy.popsize:
+            break
+        generation_time_start = time.time()
+
+        candidates = strategy.ask()
+        # chunks of the first population: a restart keeps the compiled shape
+        points = search.score_candidates(
+            batch, [dict(zip(names, c)) for c in candidates], step, kappa
+        )
+        losses = []
+        leader: dict[str, Any] = {"value": None, "values": None}
+        for candidate, point in zip(candidates, points):
+            value = point["value"]
+            losses.append(value)
+            if leader["value"] is None or value < leader["value"]:
+                leader = {**point, "values": candidate}
+            if value < best["value"]:
+                best = {**point, "values": np.array(candidate, dtype=np.float64)}
+        used += len(candidates)
+        strategy.tell(candidates, losses)
+
+        run_best.append(
+            min(run_best[-1], leader["value"]) if run_best else leader["value"]
+        )
+
+        # the history point is the best point so far. A restart starts worse
+        # than the best point, and the final loss reads the last history
+        # point. One point for each `step` evaluations: a generation of a
+        # restart then adds several points, and every replication has the
+        # same number of points, whatever its restarts.
+        point = best if best["values"] is not None else leader
+        seconds = time.time() - generation_time_start
+        while len(total_losses) < used // step:
+            record(point, seconds)
+            seconds = 0.0
 
         bar.update(
             advance=len(candidates),
-            loss=float(leader["value"]),
+            loss=float(point["value"]),
         )
+
+    # a run that ends before the budget keeps its best point to the end
+    while len(total_losses) < -(-budget // step):
+        record(point, 0.0)
 
     bar.close()
 
@@ -479,7 +539,15 @@ def cma_training(  # noqa: PLR0913, PLR0915
         final = list(best["values"])
 
     # the results must describe the point that the run returns
-    (_, output) = objective(final)
+    (_, output) = search.evaluate(
+        prior_model=prior_model,
+        expert_elicited_statistics=expert_elicited_statistics,
+        model=model,
+        targets=targets,
+        seed=seed,
+        run=run,
+        values=as_values(final),
+    )
 
     res_ep = {
         "loss": total_losses,
@@ -492,6 +560,6 @@ def cma_training(  # noqa: PLR0913, PLR0915
         key: output[key] for key in output if key not in ("loss", "loss_component")
     }
 
-    method.finalize(res_ep, output_res, [], variables)
+    method.finalize(res_ep, output_res, [], as_values(final))
 
     return res_ep, output_res

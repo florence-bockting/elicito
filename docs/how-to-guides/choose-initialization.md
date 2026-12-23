@@ -13,25 +13,22 @@ Give the initializer to `el.Elicit`:
 eliobj = el.Elicit(model, targets, parameters, optimizer="adam", initializer=init)
 ```
 
-All values are on the unconstrained scale.
-A hyperparameter without bounds, such as a mean, keeps its value.
-A hyperparameter with bounds, such as a scale with `lower=0`, gets its value through the inverse of its constraint.
-
 ## If you know the start values
 
-Give them by name.
+Give them by name, on the scale of the hyperparameter.
+A scale must then be positive.
 Nothing is cheaper.
 
 ```python
-sigma0 = el.parameters.LowerBound(lower=0.0).forward(2.0)  # sigma0 = 2.0, unconstrained
-init = el.initializer(hyperparams=dict(mu0=1.0, sigma0=sigma0))
+init = el.initializer(hyperparams=dict(mu0=1.0, sigma0=2.0))
 ```
-
-`el.parameters.UpperBound` and `el.parameters.DoubleBound` transform the other bounds.
 
 ## If you know the region of the values
 
 Sample a box around the region, and start from the best candidate.
+The box is on the unconstrained scale.
+A hyperparameter without bounds, such as a mean, keeps its value.
+A scale with only a lower bound of 0 is the softplus of its value: a box around 0 gives scales near 0.7.
 `method` sets how the candidates are drawn: `"sobol"`, `"lhs"` or `"random"`.
 `iterations` is the number of candidates (default 32).
 

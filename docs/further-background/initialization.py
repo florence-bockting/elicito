@@ -57,23 +57,19 @@
 # ## Imports
 
 # %%
-import os
-
-os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
-os.environ["TF_ENABLE_ONEDNN_OPTS"] = "0"
-
 import time
 from functools import partial
 from typing import Any
 
+import jax
+import jax.numpy as jnp
 import matplotlib.pyplot as plt
 import numpy as np
-import tensorflow as tf
-import tensorflow_probability as tfp
+import numpyro.distributions as dist
+import optax
+from numpyro.distributions.transforms import SoftplusTransform
 
 import elicito as el
-
-tfd = tfp.distributions
 
 # %% [markdown]
 # ## Part 1: a model with two hyperparameters
@@ -101,48 +97,43 @@ tfd = tfp.distributions
 class NormalModel:
     """Generative model of part 1"""
 
-    def __call__(self, prior_samples: Any, N: int) -> dict[str, Any]:
+    def __call__(self, mu: Any, N: int, *, key: Any) -> dict[str, Any]:
         """
-        Compute the target quantities
+        Compute the target quantities of one draw
 
         Parameters
         ----------
-        prior_samples
-            samples from the prior distributions
+        mu
+            one draw of the location
 
         N
             number of observations
+
+        key
+            JAX random key of this draw
 
         Returns
         -------
         :
             dictionary with the target quantities
         """
-        mu = prior_samples[:, :, 0][:, :, None]
-        ypred = tfd.Normal(
-            loc=tf.broadcast_to(mu, (*mu.shape[:2], N)), scale=1.0
-        ).sample()
+        ypred = dist.Normal(loc=mu, scale=1.0).sample(key, (N,))
 
-        return dict(ypred=ypred, prior_samples=prior_samples, y=ypred[:, :, 0])
+        return dict(ypred=ypred, y=ypred[0])
 
 
 # %% tags=["remove_input"]
-parameters = [
-    el.parameter(
-        name="mu",
-        family=tfd.Normal,
-        hyperparams=dict(loc=el.hyper("mu0"), scale=el.hyper("sigma0", lower=0)),
-    )
-]
+parameters = {"mu": el.prior(dist.Normal, loc="mu0", scale="sigma0")}
 
 PROBS = (0.05, 0.25, 0.50, 0.75, 0.95)
 
 targets = [el.quantiles("y", probs=PROBS)]
 
-ground_truth = {"mu": tfd.Normal(loc=1.0, scale=2.0)}
+ground_truth = {"mu": dist.Normal(loc=1.0, scale=2.0)}
 expert = el.expert.simulator(ground_truth=ground_truth, num_samples=10_000)
 
-forward = el.parameters.LowerBound(lower=0.0).forward
+# the inverse of softplus: a positive value on the unconstrained scale
+forward = SoftplusTransform().inv
 # the true values, on the scale of the figures
 TRUTH = (1.0, float(forward(2.0)))
 
@@ -243,7 +234,7 @@ fits: dict[str, el.Elicit] = {}
 # values of the hyperparameters, which are marked with a white star.
 
 # %% tags=["remove_input"]
-eliobj = build(el.initializer(hyperparams=dict(mu0=1.0, sigma0=0.0)))
+eliobj = build(el.initializer(hyperparams=dict(mu0=1.0, sigma0=1.0)))
 expert_elicits, _ = el.utils.get_expert_data(
     eliobj.trainer,
     eliobj.model,
@@ -434,23 +425,14 @@ landscape("the loss surface")
 # ### Option 1: Provide exact values
 # #### Intuition
 # The easiest approach is to provide the exact hyperparameter values from which
-# the learning algorithm starts. Note that you provide these values on the
-# unconstrained scale. A hyperparameter that is already unconstrained, like
-# $\mu_0$, you give directly. A constrained hyperparameter, like $\sigma_0$ in
-# this example, you first transform with the inverse of the constraint function,
-# for example `softplus`.
+# the learning algorithm starts. You give these values on the scale of the
+# hyperparameter: a scale, like $\sigma_0$ in this example, must be positive.
+# `elicito` maps each value to the unconstrained scale, through the inverse of
+# its constraint function, for example `softplus`.
 #
 # #### Implementation
 # In `elicito` you provide exact values as a dictionary, through the
-# `hyperparams` argument of `el.initializer()`. For the transformation to the
-# unconstrained scale, `elicito` gives you these utilities:
-#
-#   + a lower-bounded hyperparameter:
-#     `el.parameters.LowerBound(lower=0.0).forward(value)`
-#   + an upper-bounded hyperparameter:
-#     `el.parameters.UpperBound(upper=1.0).forward(value)`
-#   + a double-bounded hyperparameter:
-#     `el.parameters.DoubleBound(lower=0.0, upper=1.0).forward(value)`
+# `hyperparams` argument of `el.initializer()`.
 #
 # #### Visualization (Example)
 # The plot below shows the initialization and the training for this approach. The
@@ -462,11 +444,7 @@ landscape("the loss surface")
 # %%
 loss = fit_and_report(
     "exact values",
-    el.initializer(
-        hyperparams=dict(
-            mu0=1.5, sigma0=el.parameters.LowerBound(lower=0.0).forward(2.5)
-        )
-    ),
+    el.initializer(hyperparams=dict(mu0=1.5, sigma0=2.5)),
 )
 
 # %% tags=["remove_input"]
@@ -550,17 +528,19 @@ landscape(
 )
 
 # %% [markdown]
-# The training starts on a flat floor, at $\sigma_0 = -3.9$. It first learns
-# $\mu_0$, which has a clear gradient: $\mu_0$ crosses zero at about epoch 33.
-# Then it leaves the floor. The loss is within 5% of its final value at epoch 86,
-# and the run ends at the same loss as the box near the minimum.
+# The training starts on a flat floor, at $\sigma_0 = -4.1$. It first learns
+# $\mu_0$, which has a clear gradient: $\mu_0$ crosses zero at about epoch 33,
+# and the loss falls from 4.2 to 0.49 by epoch 50. The training does not leave
+# the floor. $\sigma_0$ drifts down, to $-7.5$ at epoch 300, and the run ends at
+# a loss of 0.474. The box near the minimum ends at 0.075.
 #
 # On the floor, the gradient in $\sigma_0$ is small. Two effects cause this. The
 # predictive standard deviation is $\sqrt{\text{scale}^2 + 1}$, so a small scale
 # disappears behind the noise of 1. And the softplus saturates, so
 # $d\,\text{scale} / d\sigma_0 = \text{sigmoid}(\sigma_0)$ is small as well. The
 # training learns $\sigma_0$ only while this effect is larger than the error of
-# the loss estimate. A box on the floor therefore costs epochs.
+# the loss estimate. A start on the floor therefore costs more than epochs: here
+# the training does not find the way out in 300 epochs.
 #
 # ### Option 3: Search for a start value (default)
 # #### Intuition
@@ -569,7 +549,9 @@ landscape(
 # step. The search is a Nelder-Mead search on the unconstrained hyperparameters.
 # It evaluates the same loss on fewer prior draws, and it needs no gradient, so
 # it cannot diverge through an exploding gradient. A point whose draws overflow
-# is never returned.
+# gets a penalty that grows with the share of draws that overflow. If every
+# point that the search tries overflows, the search returns the center of the
+# box, with a message.
 #
 # #### Implementation
 # In `elicito` you select the search with `method="warmstart"`. The `iterations`
@@ -593,17 +575,16 @@ landscape(
 #
 # The white path is the search, the black dot is the start value that it returns,
 # and the red line is the training. The search leaves the box, and it also leaves
-# the frame of the figures above: it reaches $\sigma_0 = -6.7$, while the surface
-# above stops at $-6$. This figure therefore extends the loss downwards, on the
-# same grid.
+# the frame of the figures above: it reaches $\sigma_0 = -10.2$, while the
+# surface above stops at $-6$. This figure therefore extends the loss downwards,
+# on the same grid, to $-11$.
 #
-# The start value that the search returns is $\mu_0 = 1.08$, close to the true 1,
-# and $\sigma_0 \approx -5.8$, deeper on the flat floor than the box. On that
+# The start value that the search returns is $\mu_0 = 1.09$, close to the true 1,
+# and $\sigma_0 \approx -8.4$, deeper on the flat floor than the box. On that
 # floor the loss hardly responds to $\sigma_0$, so the search has no reason to
-# leave it. The training then stays on the floor: the loss is near 0.49 until
-# about epoch 200. The run reaches the same 0.088 as every other method of part
-# 1, but only after about 230 epochs. Sampling from the same box got there at
-# epoch 86.
+# leave it. The training then stays on the floor. Its loss is 0.474 from the
+# first epoch to the last, and $\sigma_0$ drifts further down, to $-13.3$, out of
+# the frame.
 
 # %% tags=["remove_input"]
 # the search leaves the frame of the figures above, so extend the surface
@@ -659,13 +640,15 @@ landscape(
 # %% [markdown]
 # ### What part 1 showed
 #
-# Every method of part 1 reaches the same loss, 0.088. On a surface with one
-# minimum, the start value only decides how many epochs the training needs.
+# The two starts near the minimum, exact values and the box around (0, 0), reach
+# the same loss, 0.075. The loss is within 5% of that value by epoch 28 and by
+# epoch 9. The two starts on the flat floor, the far box and the search from its
+# center, end at 0.474. A start on the floor does not reach the minimum in 300
+# epochs.
 #
-# The far box shows that a search is not always the faster start. The search
-# fixes $\mu_0$, and it leaves $\sigma_0$ deep on the flat floor, where the
-# training needs about 200 epochs to find the gradient. Sampling from the same
-# box started higher on the floor, and was done by epoch 86.
+# The far box also shows that a search is not always the better start. The
+# search fixes $\mu_0$, and it leaves $\sigma_0$ deeper on the flat floor than
+# any candidate of the box.
 
 # %%
 print(f"{'method':21s} {'final loss':>10s} {'seconds':>9s}")
@@ -684,13 +667,12 @@ for label, final_loss, seconds in results:
 # Before you pay that, ask why the effect is small.
 #
 # + **The parameterization hides it.** At $\sigma_0 = -4.5$ the softplus
-#   contributes a factor $0.011$ for no other reason than saturation. A start
-#   value higher on the floor is far cheaper than a larger sample: the sampled
-#   far box above is done by epoch 86, and the warm start, deeper on the floor,
-#   needs about 230.
+#   contributes a factor $0.011$ for no other reason than saturation. The two
+#   runs of part 1 that start on the floor stay there, at a loss of 0.474. A
+#   start value off the floor reaches 0.075.
 # + **The elicited statistics do not respond to it.** A larger sample then
 #   sharpens a direction that the data cannot pin down. Part 2 shows this: $k_2$
-#   ends near 7 against a true 2, and that run still has a lower loss than the
+#   ends near 8 against a true 2, and that run still has a lower loss than the
 #   run from the true values. The fix is a query that responds, for example on
 #   the parameter itself.
 #
@@ -755,85 +737,66 @@ def std_predictor(N: int, quantiles: list[int]) -> Any:
     :
         selected values of the standardized predictor
     """
-    X = tf.cast(np.arange(N), tf.float32)
-    X_std = (X - tf.reduce_mean(X)) / tf.math.reduce_std(X)
-    return tfp.stats.percentile(X_std, quantiles)
+    X = np.arange(N, dtype=np.float32)
+    X_std = (X - X.mean()) / X.std()
+    return jnp.asarray(np.percentile(X_std, quantiles), dtype=jnp.float32)
 
 
 class ToyModel:
     """Generative model of the guide"""
 
-    def __call__(self, prior_samples: Any, design_matrix: Any) -> dict[str, Any]:
+    def __call__(
+        self, beta0: Any, beta1: Any, k: Any, design_matrix: Any, *, key: Any
+    ) -> dict[str, Any]:
         """
-        Compute the target quantities
+        Compute the target quantities of one draw
 
         Parameters
         ----------
-        prior_samples
-            samples from the prior distributions
+        beta0, beta1, k
+            one draw of the model parameters
 
         design_matrix
             selected values of the predictor
+
+        key
+            JAX random key of this draw
 
         Returns
         -------
         :
             dictionary with the target quantities
         """
-        B, S = prior_samples.shape[0], prior_samples.shape[1]
-        X = tf.broadcast_to(design_matrix[None, None, :], (B, S, len(design_matrix)))
-
-        eta = tf.add(
-            prior_samples[:, :, 0][:, :, None],
-            tf.multiply(prior_samples[:, :, 1][:, :, None], X),
-        )
+        eta = beta0 + beta1 * design_matrix
         # the log link gives the mean of y; the shape k turns it into the scale
-        epred = tf.exp(eta)
-        k = tf.expand_dims(prior_samples[:, :, -1], -1)
-        scale = epred / tf.exp(tf.math.lgamma(1.0 + 1.0 / k))
-        likelihood = tfd.Weibull(concentration=k, scale=scale)
-        ypred = likelihood.sample()
+        epred = jnp.exp(eta)
+        scale = epred / jnp.exp(jax.scipy.special.gammaln(1.0 + 1.0 / k))
+        ypred = dist.Weibull(scale=scale, concentration=k).sample(key)
 
         return dict(
             ypred=ypred,
             epred=epred,
-            prior_samples=prior_samples,
-            y_X0=ypred[:, :, 0],
-            y_X1=ypred[:, :, 1],
-            y_X2=ypred[:, :, 2],
+            y_X0=ypred[0],
+            y_X1=ypred[1],
+            y_X2=ypred[2],
         )
 
 
 # %%
-parameters = [
-    el.parameter(
-        name="beta0",
-        family=tfd.Normal,
-        hyperparams=dict(loc=el.hyper("mu0"), scale=el.hyper("sigma0", lower=0)),
-    ),
-    el.parameter(
-        name="beta1",
-        family=tfd.Normal,
-        hyperparams=dict(loc=el.hyper("mu1"), scale=el.hyper("sigma1", lower=0)),
-    ),
-    el.parameter(
-        name="k",
-        family=tfd.Weibull,
-        hyperparams=dict(
-            concentration=el.hyper("k2", lower=0),
-            scale=el.hyper("lambda2", lower=0),
-        ),
-    ),
-]
+parameters = {
+    "beta0": el.prior(dist.Normal, loc="mu0", scale="sigma0"),
+    "beta1": el.prior(dist.Normal, loc="mu1", scale="sigma1"),
+    "k": el.prior(dist.Weibull, concentration="k2", scale="lambda2"),
+}
 
 PROBS = (0.05, 0.25, 0.50, 0.75, 0.95)
 
 targets = [el.quantiles(name, probs=PROBS) for name in ("y_X0", "y_X1", "y_X2")]
 
 ground_truth = {
-    "beta0": tfd.Normal(loc=1.0, scale=0.5),
-    "beta1": tfd.Normal(loc=0.3, scale=0.2),
-    "k": tfd.Weibull(concentration=2.0, scale=5.0),
+    "beta0": dist.Normal(loc=1.0, scale=0.5),
+    "beta1": dist.Normal(loc=0.3, scale=0.2),
+    "k": dist.Weibull(scale=5.0, concentration=2.0),
 }
 expert = el.expert.simulator(ground_truth=ground_truth, num_samples=10_000)
 
@@ -862,7 +825,7 @@ def build(initializer: Any, epochs: int = 100) -> el.Elicit:
         targets,
         parameters,
         initializer=initializer,
-        optimizer=tf.keras.optimizers.Adam(learning_rate=0.1, clipnorm=1.0),
+        optimizer=optax.chain(optax.clip_by_global_norm(1.0), optax.adam(0.1)),
         seeds=(0,),
         epochs=epochs,
         verbose=False,
@@ -904,7 +867,6 @@ fits = {}
 # unconstrained scale, so they use `truth_unconstrained` below.
 truth = dict(mu0=1.0, sigma0=0.5, mu1=0.3, sigma1=0.2, k2=2.0, lambda2=5.0)
 
-forward = el.parameters.LowerBound(lower=0.0).forward
 truth_unconstrained = dict(
     mu0=1.0,
     sigma0=float(forward(0.5)),
@@ -952,12 +914,7 @@ results.append(
         "exact values",
         el.initializer(
             hyperparams=dict(
-                mu0=1.0,
-                sigma0=el.parameters.LowerBound(lower=0.0).forward(0.5),
-                mu1=0.3,
-                sigma1=el.parameters.LowerBound(lower=0.0).forward(0.2),
-                k2=el.parameters.LowerBound(lower=0.0).forward(2.0),
-                lambda2=el.parameters.LowerBound(lower=0.0).forward(5.0),
+                mu0=1.0, sigma0=0.5, mu1=0.3, sigma1=0.2, k2=2.0, lambda2=5.0
             )
         ),
     )
@@ -986,12 +943,15 @@ results.append(
 # %% [markdown]
 # ### Option 3: search the start value
 #
-# This is the model that the search is made for. It needs no gradient, and it
-# never returns a point whose draws overflow. The budget is 100 evaluations here,
-# against 50 in part 1, because we search six hyperparameters instead of two. A
-# budget that does not grow with the number of hyperparameters leaves the search
-# short: at 50 evaluations it stops at a start value of loss 9.9, and the
-# training then needs 140 epochs to recover.
+# The search needs no gradient, and it grades the penalty of a point by the
+# share of its draws that overflow. The budget is 100 evaluations here, against
+# 50 in part 1, because we search six hyperparameters instead of two.
+#
+# Here the search fails. At the center of the box, 4 of the 76,800 simulated
+# outcomes overflow, a share of $5 \cdot 10^{-5}$. All 100 evaluations get the
+# same penalty: a small step does not change which draws overflow. The search
+# then has no direction to follow. It returns the center of the box, with a
+# message, and the training stops after 5 epochs.
 #
 # The `compile_score` wrapper of part 1 records the path again.
 
@@ -1019,7 +979,7 @@ el.optimizers.search.compile_score = original_compile
 # ### Comparison
 #
 # Read this table together with the log above. Two of the three runs stopped
-# early, `exact values` and `uniform box`: each has a loss trace of 5 epochs. The
+# early, `exact values` and `warmstart`: each has a loss trace of 5 epochs. The
 # loss of those two is the last finite loss, and not the loss after 100 epochs.
 # Even the true hyperparameters do not give a stable trajectory for this model.
 
@@ -1055,7 +1015,7 @@ scores = np.asarray(scored)
 overflowed = scores >= el.optimizers.search.PENALTY
 
 # `score` needs the expert data of this model
-eliobj = build(el.initializer(hyperparams=truth_unconstrained))
+eliobj = build(el.initializer(hyperparams=truth))
 expert_elicits, _ = el.utils.get_expert_data(
     eliobj.trainer,
     eliobj.model,
@@ -1220,8 +1180,9 @@ plt.show()
 
 # %% [markdown]
 # The search that we recorded above comes next. It starts from the center of the
-# same box. 13 of the 32 candidates of that box overflow, but none of the 100
-# evaluations of the search does. A point that overflows is never returned.
+# same box. 18 of the 32 candidates of that box overflow, and all 100
+# evaluations of the search do. Every evaluation has the same penalty, so the
+# search returns the center of the box.
 
 # %% tags=["remove_input"]
 fig, axs = plt.subplots(1, 2, figsize=(12, 4.8), layout="tight")
@@ -1275,9 +1236,10 @@ ax.set_title("loss per initialization method, 100 epochs")
 plt.show()
 
 # %% [markdown]
-# We cannot compare the runs that stopped any further, so we follow only the warm
-# start from here. One hundred epochs are not enough to converge, so we train it
-# for 600, and then ask whether the model reproduces the expert data.
+# We cannot compare the runs that stopped any further, so we follow only the
+# sampled box from here. Its loss is 0.246 at epoch 100. We train it for 600
+# epochs to see if it moves on, and then ask whether the model reproduces the
+# expert data.
 # [`elicits`][elicito.plots.elicits] draws the expert-elicited value against the
 # model-simulated one, for each of the three targets. A point on the diagonal is
 # a statistic that the model reproduces.
@@ -1285,8 +1247,8 @@ plt.show()
 # %%
 long_run = build(
     el.initializer(
-        method="warmstart",
-        iterations=100,
+        method="sobol",
+        iterations=32,
         distribution=el.initializers.uniform(radius=3, mean=2),
     ),
     epochs=600,
@@ -1303,13 +1265,14 @@ plt.show()
 # This model has an oracle, so we know the true hyperparameters here. We compare
 # each one with its true value, and we see what the expert data can pin down.
 #
-# $\mu_0$, $\mu_1$, $\sigma_0$ and $\sigma_1$ arrive near their true values. The
-# other two do not: $k_2$ ends near 7.1 against a true 2, and $\lambda_2$ near
-# 2.4 against a true 5.
+# $\mu_0$, $\sigma_0$ and $\mu_1$ arrive near their true values. $\sigma_1$ ends
+# at 0.14 against a true 0.2. The other two do not arrive: $k_2$ ends near 8.1
+# against a true 2, and $\lambda_2$ near 3.3 against a true 5.
 #
 # This is not a failure of the initialization, and not a lack of epochs. The
-# fitted point reaches 0.255, below the 0.262 that the run from the true values
-# reached before it stopped. The 15 elicited quantiles, at three values of the
+# loss stays between 0.246 and 0.247 from epoch 100 to epoch 600. The fitted
+# point reaches 0.247, below the 0.255 that the run from the true values reached
+# before it stopped. The 15 elicited quantiles, at three values of the
 # predictor, do not identify six hyperparameters: a smaller Weibull scale with a
 # much larger shape produces the same predictive quantiles. Query the parameters
 # themselves if you need every hyperparameter back.
@@ -1346,30 +1309,32 @@ plt.show()
 #
 # | method       | final loss | seconds |
 # | :----------- | ---------: | ------: |
-# | exact values |      0.088 |     4.4 |
-# | uniform box  |      0.088 |     5.5 |
-# | far box      |      0.088 |     5.6 |
-# | warmstart    |      0.088 |     4.3 |
+# | exact values |      0.075 |    19.2 |
+# | uniform box  |      0.075 |    20.8 |
+# | far box      |      0.474 |    21.0 |
+# | warmstart    |      0.474 |    22.6 |
 #
 # Part 2, six hyperparameters and a likelihood that overflows, 100 epochs:
 #
 # | method       | final loss | seconds |
 # | :----------- | ---------: | ------: |
-# | exact values |      0.262 |     1.3 |
-# | uniform box  |      2.361 |     3.4 |
-# | warmstart    |      0.277 |     3.0 |
+# | exact values |      0.255 |     2.1 |
+# | uniform box  |      0.246 |     7.6 |
+# | warmstart    |    407.618 |     5.6 |
 #
 # + **`warmstart`** is the default method. It needs no gradient, so it cannot
-#   diverge on a model that overflows. In part 2 it is the only run that trains
-#   for all 100 epochs. Each evaluation costs one forward simulation.
+#   diverge through an exploding gradient. Each evaluation costs one forward
+#   simulation. It fails when every point that it tries has the same share of
+#   draws that overflow, as in part 2. It then returns the center of the box,
+#   with a message: read it.
 # + Use **exact values** when you know them. Nothing is cheaper.
 # + Use a **`uniform` box** that you center yourself when you know the order of
-#   magnitude of the hyperparameters. Add `warmup_epochs` to reject a candidate
-#   that diverges in the first epochs.
+#   magnitude of the hyperparameters. In part 2 it is the only run that trains
+#   for all 100 epochs. Add `warmup_epochs` to reject a candidate that diverges
+#   in the first epochs.
 #
-# Part 1 also shows the limit of all of this. On a surface with one minimum, and
-# with a signal above the sampling error everywhere the box sits, every method
-# reaches the same loss. The start value earns its cost only where the training
-# cannot repair it: where the effect of a hyperparameter falls below the error of
-# the loss estimate, as on the flat floor of part 1, or where the draws overflow,
-# as in part 2.
+# Part 1 also shows the limit of all of this. Where the box sits near the
+# minimum, every method reaches the same loss. The start value earns its cost
+# only where the training cannot repair it: where the effect of a hyperparameter
+# falls below the error of the loss estimate, as on the flat floor of part 1, or
+# where the draws overflow, as in part 2.

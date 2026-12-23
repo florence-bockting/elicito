@@ -6,7 +6,6 @@ from collections.abc import Iterable
 from typing import Any, Optional
 
 import numpy as np
-import tensorflow as tf
 import xarray as xr
 
 from elicito.types import ExpertDict, Parameter, Trainer
@@ -34,7 +33,7 @@ def create_hist_corrds(history: list[Any]) -> dict[str, Iterable[int]]:
     )
 
 
-def combine_reps(obj: Any, group: str) -> tf.Tensor:
+def combine_reps(obj: Any, group: str) -> Any:
     """
     Stack replication dimension
 
@@ -51,10 +50,10 @@ def combine_reps(obj: Any, group: str) -> tf.Tensor:
 
     Returns
     -------
-    tf.Tensor
+    Any
         stacked tensor with shape (replication, ...)
     """
-    stacked: tf.Tensor = tf.stack([obj[i][group] for i in range(len(obj))])
+    stacked: Any = np.stack([obj[i][group] for i in range(len(obj))])
     return stacked
 
 
@@ -93,7 +92,7 @@ def to_dataarray(
         xr.DataArray from eliobj result dictionary
     """
     obj_reps = combine_reps(obj, group)
-    stacked = np.stack(obj_reps)  # type: ignore
+    stacked = np.stack(obj_reps)
     return xr.DataArray(data=stacked, dims=dims, name=name, attrs=attrs)
 
 
@@ -125,7 +124,7 @@ def to_dataset(
     ds = xr.Dataset()
     obj_reps = combine_reps(obj, group)
     for i, name in enumerate(names_subgroups):
-        ds[name] = xr.DataArray(data=np.stack(obj_reps)[..., i], dims=dims, name=name)  # type: ignore
+        ds[name] = xr.DataArray(data=np.stack(obj_reps)[..., i], dims=dims, name=name)
     return ds
 
 
@@ -152,9 +151,9 @@ def create_initialization_group(results: list[Any]) -> xr.Dataset:
     hyp_names = list(results[0]["init_matrix"].keys())
 
     da_init_hyp = xr.DataArray(
-        data=tf.stack(
+        data=np.stack(
             [
-                tf.stack([results[i]["init_matrix"][k] for i in range(len(results))])
+                np.stack([results[i]["init_matrix"][k] for i in range(len(results))])
                 for k in results[0]["init_matrix"].keys()
             ],
             -1,
@@ -170,7 +169,7 @@ def create_initialization_group(results: list[Any]) -> xr.Dataset:
     )
 
     da_init_loss = xr.DataArray(
-        data=init_loss[..., 0],  # type: ignore[index]
+        data=init_loss[..., 0],
         dims=["replication", "iteration"],
         coords=dict(
             replication=range(len(results)),
@@ -220,9 +219,9 @@ def create_hyperparameter_group(history: list[Any]) -> xr.Dataset:
     # names due to pot. sharing of hyperparameters
     hyp_names = history[0]["hyperparameter"].keys()
 
-    obj_hyp = tf.stack(
+    obj_hyp = np.stack(
         [
-            tf.stack([history[i]["hyperparameter"][k][1:] for i in range(len(history))])
+            np.stack([history[i]["hyperparameter"][k][1:] for i in range(len(history))])
             for k in history[0]["hyperparameter"]
         ],
         -1,
@@ -290,7 +289,7 @@ def create_marginal_group(
     marginal_group = xr.Dataset()
     for m in ["means", "stds"]:
         marginal_group[m[:-1]] = xr.DataArray(
-            data=tf.stack(
+            data=np.stack(
                 [history[i]["hyperparameter"][m] for i in range(len(history))]
             ),
             dims=["replication", "epoch", "parameter"],
@@ -411,7 +410,7 @@ def create_result_group(
     n_replications = len(results)
     for num, (k, _) in enumerate(results[0][group].items()):
         # stack over replications
-        var = tf.stack([results[i][group][k] for i in range(n_replications)])
+        var = np.stack([results[i][group][k] for i in range(n_replications)])
         shape = var.shape
 
         # separate base dims and extra dims
@@ -422,11 +421,11 @@ def create_result_group(
         dims = base_dims + extra_dims
 
         # coords for base dims
-        coords = {dim: tf.range(shape[i]) for i, dim in enumerate(base_dims)}
+        coords = {dim: np.arange(shape[i]) for i, dim in enumerate(base_dims)}
 
         # coords for extra dims
         for j, dim in enumerate(extra_dims):
-            coords[dim] = tf.range(shape[len(base_dims) + j])
+            coords[dim] = np.arange(shape[len(base_dims) + j])
 
         da = xr.DataArray(data=var, dims=dims, coords=coords, name=k)
 
@@ -462,7 +461,7 @@ def create_prior_ds(results: list[Any], parameters: list[Parameter]) -> xr.Datas
     param_names = [parameters[k]["name"] for k in range(len(parameters))]
     ds_prior.attrs["model_parameters"] = param_names
     for j, k in enumerate(param_names):
-        prior = tf.stack(
+        prior = np.stack(
             [results[i]["prior_samples"][:, :, j] for i in range(len(results))]
         )
 
@@ -470,9 +469,9 @@ def create_prior_ds(results: list[Any], parameters: list[Parameter]) -> xr.Datas
             data=prior,
             dims=["replication", "batch", "draw"],
             coords=dict(
-                replication=tf.range(prior.shape[0]),
-                batch=tf.range(prior.shape[1]),
-                draw=tf.range(prior.shape[2]),
+                replication=np.arange(prior.shape[0]),
+                batch=np.arange(prior.shape[1]),
+                draw=np.arange(prior.shape[2]),
             ),
             name=k,
         )
@@ -517,7 +516,7 @@ def create_oracle_ds(results: list[Any], parameters: list[Parameter]) -> xr.Data
             )
         }
     )
-    priors_oracle = tf.stack(
+    priors_oracle = np.stack(
         [results[i]["expert_prior_samples"] for i in range(len(results))],
         0,
     )
@@ -526,9 +525,9 @@ def create_oracle_ds(results: list[Any], parameters: list[Parameter]) -> xr.Data
         data=priors_oracle,
         dims=["replication", "batch", "draw", "parameter"],
         coords=dict(
-            replication=tf.range(priors_oracle.shape[0]),
-            batch=tf.range(priors_oracle.shape[1]),
-            draw=tf.range(priors_oracle.shape[2]),
+            replication=np.arange(priors_oracle.shape[0]),
+            batch=np.arange(priors_oracle.shape[1]),
+            draw=np.arange(priors_oracle.shape[2]),
             parameter=[parameters[k]["name"] for k in range(len(parameters))],
         ),
         name="prior samples",
@@ -716,7 +715,11 @@ def create_datatree(
         MAIN_DIMS,
         "time_epoch",
         {
-            "description": "Elapsed time (i.e., wall time) per epoch in seconds.",
+            "description": (
+                "Elapsed time (i.e., wall time) per epoch in seconds. Gradient"
+                " descent runs several epochs in one compiled call; each of"
+                " them gets the average time of that call."
+            ),
             "unit": "seconds",
         },
     ).to_dataset()
@@ -755,9 +758,9 @@ def create_datatree(
         description=(
             "Learned values of the trainable variables in the last epoch."
             " For method='parametric_prior' these are the unconstrained"
-            " hyperparameter values; for method='deep_prior' the weights"
-            " and biases of the normalizing flow. The key weight_i refers to"
-            " the i-th entry of prior_model.trainable_variables."
+            " hyperparameter values, keyed by hyperparameter name; for"
+            " method='deep_prior' the weights and biases of the normalizing"
+            " flow, where weight_i is the i-th float array of the flow."
         ),
         base_dims=["replication"],
     )

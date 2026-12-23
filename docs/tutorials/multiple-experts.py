@@ -27,11 +27,6 @@
 # 3. Check the offsets and the population prior.
 
 # %% tags=["hide"]
-import os
-
-os.environ["TF_ENABLE_ONEDNN_OPTS"] = "0"
-os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
-
 import joblib
 
 
@@ -41,10 +36,6 @@ def _warm() -> None:
 
 joblib.Parallel(n_jobs=4)(joblib.delayed(_warm)() for _ in range(4))
 
-import tensorflow as tf
-
-tf.constant(0.0)
-
 # %% [markdown]
 # ## Imports
 
@@ -52,14 +43,12 @@ tf.constant(0.0)
 from functools import partial
 from typing import Any
 
+import jax.numpy as jnp
 import matplotlib.pyplot as plt
 import numpy as np
-import tensorflow as tf
-import tensorflow_probability as tfp
+import numpyro.distributions as dist
 
 import elicito as el
-
-tfd = tfp.distributions
 
 # %% [markdown]
 # ## The model of one expert
@@ -88,11 +77,11 @@ def X_design(N: int, quantiles: list[float]) -> Any:
     :
         design matrix with one row per percentile
     """
-    X = tf.cast(np.arange(N), tf.float32)
-    X_scaled = X / tf.math.reduce_std(X)
-    X_sel = tfp.stats.percentile(X_scaled, quantiles)
-    design = tf.stack([tf.ones(X_sel.shape), X_sel], -1)
-    return design
+    X = np.arange(N, dtype=np.float32)
+    X_scaled = X / X.std()
+    X_sel = np.percentile(X_scaled, quantiles)
+    design = np.stack([np.ones(X_sel.shape), X_sel], -1)
+    return jnp.asarray(design, dtype=jnp.float32)
 
 
 class ToyModel:
@@ -100,17 +89,22 @@ class ToyModel:
     Generative model of the linear regression
     """
 
-    def __call__(self, prior_samples: Any, design_matrix: Any) -> dict[str, Any]:
+    def __call__(
+        self, beta0: Any, beta1: Any, sigma: Any, design_matrix: Any, *, key: Any
+    ) -> dict[str, Any]:
         """
         Compute the target quantities from the generative model
 
         Parameters
         ----------
-        prior_samples
-            prior samples
+        beta0, beta1, sigma
+            one draw of the model parameters
 
         design_matrix
             design matrix
+
+        key
+            JAX random key of this draw
 
         Returns
         -------
@@ -118,17 +112,13 @@ class ToyModel:
             dictionary with the target quantities
         """
         # linear predictor
-        epred = tf.matmul(prior_samples[:, :, :-1], design_matrix, transpose_b=True)
+        epred = design_matrix @ jnp.stack([beta0, beta1])
 
-        # data-generating model
-        likelihood = tfd.Normal(
-            loc=epred, scale=tf.expand_dims(prior_samples[:, :, -1], -1)
-        )
         # prior predictive distribution
-        ypred = likelihood.sample()
+        ypred = dist.Normal(epred, sigma).sample(key)
 
         # outcome at the three selected predictor values
-        y_X0, y_X1, y_X2 = (ypred[:, :, 0], ypred[:, :, 1], ypred[:, :, 2])
+        y_X0, y_X1, y_X2 = ypred[0], ypred[1], ypred[2]
 
         return dict(y_X0=y_X0, y_X1=y_X1, y_X2=y_X2)
 
@@ -139,23 +129,11 @@ model = partial(ToyModel(), design_matrix=X_design(N=30, quantiles=[25, 50, 75])
 # Each expert states five quantiles of the outcome at three values of the predictor.
 
 # %%
-parameters = [
-    el.parameter(
-        name="beta0",
-        family=tfd.Normal,
-        hyperparams=dict(loc=el.hyper("mu0"), scale=el.hyper("sigma0", lower=0)),
-    ),
-    el.parameter(
-        name="beta1",
-        family=tfd.Normal,
-        hyperparams=dict(loc=el.hyper("mu1"), scale=el.hyper("sigma1", lower=0)),
-    ),
-    el.parameter(
-        name="sigma",
-        family=tfd.HalfNormal,
-        hyperparams=dict(scale=el.hyper("sigma2", lower=0)),
-    ),
-]
+parameters = {
+    "beta0": el.prior(dist.Normal, loc="mu0", scale="sigma0"),
+    "beta1": el.prior(dist.Normal, loc="mu1", scale="sigma1"),
+    "sigma": el.prior(dist.HalfNormal, scale="sigma2"),
+}
 
 PROBS = (0.05, 0.25, 0.50, 0.75, 0.95)
 targets = [el.quantiles(f"y_X{k}", probs=PROBS) for k in range(3)]
@@ -184,9 +162,9 @@ def oracle(e: int) -> Any:
     """Return the answers of expert e, simulated from their true prior"""
     d0, d1 = DELTA[e - 1]
     ground_truth = {
-        "beta0": tfd.Normal(loc=float(MU[0] + d0), scale=SIGMA[0]),
-        "beta1": tfd.Normal(loc=float(MU[1] + d1), scale=SIGMA[1]),
-        "sigma": tfd.HalfNormal(scale=S),
+        "beta0": dist.Normal(loc=float(MU[0] + d0), scale=SIGMA[0]),
+        "beta1": dist.Normal(loc=float(MU[1] + d1), scale=SIGMA[1]),
+        "sigma": dist.HalfNormal(scale=S),
     }
     return el.expert.simulator(ground_truth=ground_truth, num_samples=10_000)
 
@@ -280,7 +258,8 @@ for j, ax in enumerate(axes):
     sd = float(np.sqrt(SIGMA[j] ** 2 + DELTA_SD[j] ** 2))
     grid = np.linspace(centre - 4 * sd, centre + 4 * sd, 300, dtype=np.float32)
     ax.hist(draws, bins=60, density=True, color="0.7", label="learned")
-    ax.plot(grid, tfd.Normal(centre, sd).prob(grid).numpy(), "k--", label="this panel")
+    density = np.exp(dist.Normal(centre, sd).log_prob(grid))
+    ax.plot(grid, density, "k--", label="this panel")
     ax.set(title=rf"$\beta_{j}$", yticks=[])
     ax.spines[["left", "right", "top"]].set_visible(False)
 axes[1].legend(frameon=False)

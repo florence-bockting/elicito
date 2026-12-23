@@ -2,22 +2,14 @@
 Tests of the fit of a panel of experts
 """
 
+import numpyro.distributions as dist
 import pytest
-import tensorflow_probability as tfp
 
 import elicito as el
 from elicito.elicit import _is_panel
 from elicito.fit import Fit, Panel
 
-tfd = tfp.distributions
-
-PARAMETERS = [
-    el.parameter(
-        name="beta0",
-        family=tfd.Normal,
-        hyperparams=dict(loc=el.hyper("mu0"), scale=el.hyper("sigma0", lower=0)),
-    ),
-]
+PARAMETERS = {"beta0": el.prior(dist.Normal, loc="mu0", scale="sigma0")}
 TARGETS = [el.quantiles("y", probs=(0.25, 0.50, 0.75))]
 EXPERTS = {
     "expert 1": {"y": [-0.7, 0.0, 0.7]},
@@ -25,8 +17,8 @@ EXPERTS = {
 }
 
 
-def _model(prior_samples):
-    return dict(y=prior_samples[..., 0])
+def _model(beta0, *, key):
+    return dict(y=beta0)
 
 
 def _eliobj(pool=None):
@@ -44,7 +36,7 @@ def _eliobj(pool=None):
 
 
 def test_a_dict_of_dicts_is_a_panel():
-    oracle = el.expert.simulator(ground_truth={"beta0": tfd.Normal(0, 1)})
+    oracle = el.expert.simulator(ground_truth={"beta0": dist.Normal(0, 1)})
 
     assert _is_panel(EXPERTS)
     assert not _is_panel(EXPERTS["expert 1"])
@@ -105,7 +97,7 @@ def test_a_panel_takes_an_oracle():
     experts = {
         "expert 1": EXPERTS["expert 1"],
         "oracle": el.expert.simulator(
-            ground_truth={"beta0": tfd.Normal(2.0, 1.0)}, num_samples=1_000
+            ground_truth={"beta0": dist.Normal(2.0, 1.0)}, num_samples=1_000
         ),
     }
     panel = _eliobj(pool=el.partial(over=["mu0"], tau=1.0)).fit(experts)
@@ -201,13 +193,20 @@ def test_the_panel_prints_a_row_for_the_panel_and_each_expert(partial_panel):
         assert row in text
 
 
-@pytest.mark.parametrize("name", ["partial_panel", "complete_panel", "unpooled_panel"])
+POOLS = {
+    "partial_panel": el.partial(over=["mu0"], tau=1.0),
+    "complete_panel": "complete",
+    "unpooled_panel": None,
+}
+
+
+@pytest.mark.parametrize("name", list(POOLS))
 def test_a_saved_panel_loads_with_the_same_values(request, monkeypatch, tmp_path, name):
     panel = request.getfixturevalue(name)
     monkeypatch.chdir(tmp_path)
     panel.eliobj.save(file="panel")
 
-    loaded = el.load("panel.pkl")
+    loaded = el.load("panel.nc", _eliobj(pool=POOLS[name]))
 
     assert isinstance(loaded, Panel)
     assert loaded.eliobj is not None
@@ -222,9 +221,32 @@ def test_a_loaded_partial_panel_keeps_its_penalty(partial_panel, monkeypatch, tm
     monkeypatch.chdir(tmp_path)
     partial_panel.eliobj.save(file="panel")
 
-    loaded = el.load("panel.pkl")
+    loaded = el.load("panel.nc", _eliobj(pool=POOLS["partial_panel"]))
 
     assert loaded.joint.eliobj.trainer["penalty"] is not None
+
+
+def test_load_rejects_an_unpooled_panel_for_a_pooled_eliobj(
+    unpooled_panel, monkeypatch, tmp_path
+):
+    monkeypatch.chdir(tmp_path)
+    unpooled_panel.eliobj.save(file="panel")
+
+    with pytest.raises(ValueError, match="pool=None"):
+        el.load("panel.nc", _eliobj(pool="complete"))
+
+
+def test_a_panel_of_one_loads_into_a_pooled_eliobj(monkeypatch, tmp_path):
+    """The fit ignored the pool of a panel of one expert, so load ignores it"""
+    monkeypatch.chdir(tmp_path)
+    eliobj = _eliobj(pool="complete")
+    with pytest.warns(UserWarning, match="one expert"):
+        eliobj.fit({"expert 1": EXPERTS["expert 1"]})
+    eliobj.save(file="panel")
+
+    loaded = el.load("panel.nc", _eliobj(pool="complete"))
+
+    assert loaded.experts == ["expert 1"]
 
 
 def test_a_fitted_panel_refits_only_with_overwrite():
@@ -238,3 +260,21 @@ def test_a_fitted_panel_refits_only_with_overwrite():
 
     assert eliobj.panel is second
     assert first is not second
+
+
+def test_the_population_prior_keeps_a_fixed_argument():
+    parameters = {"beta0": el.prior(dist.Normal, loc="mu0", scale=0.1)}
+    eliobj = el.Elicit(
+        _model,
+        TARGETS,
+        parameters,
+        pool="complete",
+        epochs=2,
+        B=4,
+        num_samples=100,
+        verbose=False,
+        dry_run=False,
+    )
+    draws = eliobj.fit(EXPERTS).population_prior(num_samples=20_000)["beta0"]
+
+    assert float(draws.std()) == pytest.approx(0.1, rel=0.05)

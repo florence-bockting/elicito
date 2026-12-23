@@ -20,25 +20,16 @@
 # `el.custom`. This guide asks the expert for the probability that the
 # outcome is larger than 10.
 
-# %% tags=["hide"]
-import os
-
-os.environ["TF_ENABLE_ONEDNN_OPTS"] = "0"
-os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
-
 # %% [markdown]
 # ## Imports
 
 # %%
 from typing import Any
 
-import tensorflow as tf
-import tensorflow_probability as tfp
+import jax.numpy as jnp
+import numpyro.distributions as dist
 
 import elicito as el
-
-tfd = tfp.distributions
-
 
 # %% [markdown]
 # ## The generative model
@@ -51,32 +42,28 @@ tfd = tfp.distributions
 class Model:
     """Normal outcome with an unknown mean"""
 
-    def __call__(self, prior_samples: Any) -> dict[str, Any]:
+    def __call__(self, mu: Any, *, key: Any) -> dict[str, Any]:
         """
         Simulate the outcome
 
         Parameters
         ----------
-        prior_samples
-            samples from the prior distributions
+        mu
+            one draw of the mean
+
+        key
+            JAX random key of this draw
 
         Returns
         -------
         :
             dictionary with the model outputs
         """
-        mu = prior_samples[:, :, 0]
-        ypred = tfd.Normal(loc=mu, scale=1.0).sample()
+        ypred = dist.Normal(loc=mu, scale=1.0).sample(key)
         return dict(ypred=ypred)
 
 
-parameters = [
-    el.parameter(
-        name="mu",
-        family=tfd.Normal,
-        hyperparams=dict(loc=el.hyper("mu0"), scale=el.hyper("sigma0", lower=0)),
-    )
-]
+parameters = {"mu": el.prior(dist.Normal, loc="mu0", scale="sigma0")}
 
 
 # %% [markdown]
@@ -88,7 +75,7 @@ parameters = [
 #   `ypred` reads the model output `ypred`.
 # - The function receives the target quantities by the names of its
 #   arguments. Here the argument `ypred` receives the target quantity
-#   `ypred`.
+#   `ypred`, with the shape `(B, num_samples)`: all draws, not one.
 # - The function returns one value for each batch, or one row of values for
 #   each batch. The shape is `(B,)` or `(B, k)`.
 # - `el.custom` has no default loss. Give one with `loss=`.
@@ -100,7 +87,7 @@ THRESHOLD = 10.0
 
 def prob_above_10(ypred: Any) -> Any:
     """Return the share of simulated outcomes that are larger than 10"""
-    return tf.reduce_mean(tf.cast(ypred > THRESHOLD, tf.float32), axis=1)
+    return jnp.mean(ypred > THRESHOLD, axis=1)
 
 
 targets = [

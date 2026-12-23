@@ -1,32 +1,18 @@
 import numpy as np
-import pytest
-import tensorflow_probability as tfp
+import numpyro.distributions as dist
 
 import elicito as el
 from elicito import _settings
-
-tfd = tfp.distributions
-
-
-class TestModel:
-    def __call__(self, prior_samples):
-        mu = prior_samples
-
-        y_pred = tfd.Normal(loc=mu, scale=1.0).sample()
-
-        return dict(mu=mu, y_pred=y_pred)
+from elicito.specs import _name_priors
 
 
-parameters = [
-    el.parameter(
-        name="mu",
-        family=tfd.Normal,
-        hyperparams=dict(loc=el.hyper("mu0"), scale=el.hyper("sigma0", lower=0.0)),
-    )
-]
+def model(mu, *, key):
+    return dict(mu=mu, y_pred=dist.Normal(mu, 1.0).sample(key))
 
-model = TestModel()
 
+parameters = _name_priors(
+    {"mu": el.prior(dist.Normal, loc="mu0", scale=el.hyper("sigma0", lower=0.0))}
+)
 targets = [
     el.identity("mu", loss=el.losses.MMD2(kernel="energy")),
     el.quantiles(
@@ -35,7 +21,6 @@ targets = [
         loss=el.losses.MMD2(kernel="energy"),
     ),
 ]
-
 trainer = _settings.trainer(
     network=None,
     seeds=(123,),
@@ -45,7 +30,6 @@ trainer = _settings.trainer(
     kappa=0.0,
     verbose=True,
 )
-
 initializer = el.initializer(
     method="sobol",
     iterations=32,
@@ -54,23 +38,12 @@ initializer = el.initializer(
 
 
 def test_dryrun():
-    pytest.importorskip("scipy")
-
     res_dry = el.elicit._dry_run(
         model, parameters, targets, trainer, initializer, network=None
     )
-
     (elicited_statistics, prior_samples, *_) = res_dry
 
-    prior_shape = prior_samples.shape
-    elicits_shape = [elicited_statistics[k].shape for k in elicited_statistics]
-
-    np.testing.assert_equal(
-        prior_shape, (trainer["B"], trainer["num_samples"], len(parameters))
-    )
-
-    for sh, exp_sh in zip(
-        elicits_shape,
-        [(trainer["B"], trainer["num_samples"], len(parameters)), (trainer["B"], 5)],
-    ):
-        np.testing.assert_equal(sh, exp_sh)
+    np.testing.assert_equal(prior_samples.shape, (128, 200, 1))
+    # the identity of a scalar parameter keeps one value per draw
+    assert elicited_statistics["mu"].shape == (128, 200)
+    assert elicited_statistics["y_pred"].shape == (128, 5)

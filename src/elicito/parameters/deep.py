@@ -4,11 +4,13 @@ Joint priors learned with a normalizing flow
 
 from typing import Any
 
-import tensorflow as tf
-import tensorflow_probability as tfp  # type: ignore
+import equinox as eqx
+import jax
+import jax.numpy as jnp
+import numpy as np
 
-from elicito.parameters import networks
-from elicito.parameters._base import numpy_seed, seed_pair
+from elicito.parameters._base import store_record
+from elicito.parameters.flow import Flow
 from elicito.types import (
     Initializer,
     NFDict,
@@ -21,38 +23,24 @@ class DeepPrior:
     """Joint non-parametric prior via a normalizing flow."""
 
     name = PriorMethods.deep_prior.value
+    # `finalize` never reads the gradients of the flow, so the training does
+    # not keep them
+    keeps_gradients = False
 
     def build(
         self,
         parameters: list[Parameter],
         network: NFDict | None,
-        init_matrix_slice: dict[str, tf.Tensor] | None,
+        init_matrix_slice: dict[str, Any] | None,
         seed: int,
     ) -> Any:
         """Create the trainable prior object."""
-        # for more information see BayesFlow documentation
-        # https://bayesflow.org/api/bayesflow.inference_networks.html
-        if network is not None:
-            INN = network["inference_network"]
-
-            # The permutation layers draw from the numpy global generator,
-            # see `numpy_seed`.
-            with numpy_seed(seed):
-                invertible_neural_network = INN(**network["network_specs"])  # type: ignore [call-arg]
-
-            # save initialized priors
-            init_prior = invertible_neural_network
-
-            # build network
-            # initialize base distribution
-            base_dist = network["base_distribution"](num_params=len(parameters))  # type: ignore
-            # the base distribution never changes during training;
-            # keep it on the prior object instead of rebuilding it per epoch
-            init_prior.base_distribution = base_dist
-            # sample from base distribution
-            u = base_dist.sample((128, 200))
-            init_prior(u, None)
-        return init_prior
+        if network is None:
+            msg = "A deep prior needs a network."
+            raise ValueError(msg)
+        # the fold keeps this key apart from the keys of the draws
+        key = jax.random.fold_in(jax.random.key(seed), 2)
+        return Flow(len(parameters), key, **network)
 
     def sample(  # noqa: D102, PLR0913
         self,
@@ -63,31 +51,37 @@ class DeepPrior:
         num_samples: int,
         seed: int,
     ) -> Any:
-        # reuse the base distribution built in `build`. The seed is stateless,
-        # see `ParametricPrior.sample`.
-        u = initialized_priors.base_distribution.sample(
-            (B, num_samples),
-            seed=tfp.random.split_seed(seed_pair(seed), n=1, salt="base")[0],
+        # draws of the standard normal base; the same seed in every epoch
+        key = jax.random.fold_in(jax.random.key(seed), 3)
+        u = jax.random.normal(key, (B, num_samples, len(parameters)))
+        unconstr_priors = initialized_priors(u)
+        # apply the parameter constraints, one column at a time
+        return jnp.stack(
+            [
+                param["constraint"](unconstr_priors[..., j])
+                for j, param in enumerate(parameters)
+            ],
+            axis=-1,
         )
-        # apply transformation function to samples from base distr.
-        (unconstr_priors, _) = initialized_priors(u, condition=None, inverse=False)
-        # apply parameter constraints if specified
-        constr_priors = []
-        for j in range(len(parameters)):
-            constr = parameters[j]["constraint"]
-            constr_priors.append(constr(unconstr_priors[:, :, j]))
-        prior_samples = tf.stack(constr_priors, axis=-1)
-        return prior_samples
 
     def trainable_variables(self, prior_model: Any) -> Any:
-        """Return the variables the optimizer updates."""
-        return prior_model.init_priors.trainable_variables
+        """Return the float arrays of the flow; the permutations stay fixed."""
+        return eqx.filter(prior_model.init_priors, eqx.is_inexact_array)
 
     def new_history(
         self, prior_model: Any, parameters: list[Parameter]
     ) -> dict[str, Any]:
-        """Create the per-epoch record, seeded with the initial values."""
+        """Create the empty per-epoch record of the marginal priors."""
         return {"means": [], "stds": []}
+
+    def epoch_record(
+        self, prior_sim: Any, trainable_vars: Any, parameters: list[Parameter]
+    ) -> dict[str, Any]:
+        """Return this epoch's values as arrays; works inside a compiled step."""
+        return {
+            "means": jnp.mean(prior_sim, (0, 1)),
+            "stds": jnp.mean(jnp.std(prior_sim, 1), 0),
+        }
 
     def record_epoch(
         self,
@@ -96,9 +90,8 @@ class DeepPrior:
         trainable_vars: Any,
         parameters: list[Parameter],
     ) -> None:
-        """Create the per-epoch record, seeded with the initial values."""
-        history["means"].append(tf.reduce_mean(prior_sim, (0, 1)))
-        history["stds"].append(tf.reduce_mean(tf.math.reduce_std(prior_sim, 1), 0))
+        """Append this epoch's values to the record."""
+        store_record(history, self.epoch_record(prior_sim, trainable_vars, parameters))
 
     def finalize(
         self,
@@ -108,9 +101,10 @@ class DeepPrior:
         trainable_vars: Any,
     ) -> None:
         """Add the method-specific entries to the results."""
-        output_res["num_NN_weights"] = [v.shape for v in trainable_vars]
+        leaves = jax.tree_util.tree_leaves(trainable_vars)
+        output_res["num_NN_weights"] = [leaf.shape for leaf in leaves]
         output_res["learned_weights"] = {
-            f"weight_{i}": v.numpy().copy() for i, v in enumerate(trainable_vars)
+            f"weight_{i}": np.array(leaf) for i, leaf in enumerate(leaves)
         }
 
     def check(
@@ -123,28 +117,17 @@ class DeepPrior:
         if network is None:
             msg = "A deep prior needs a network."
             raise ValueError(msg)
-
+        # a coupling layer transforms one half of the values given the other;
+        # with one value, the flow is affine and the prior stays Gaussian
+        if len(parameters) < 2:  # noqa: PLR2004
+            msg = (
+                "A deep prior needs at least two parameters. For one "
+                "parameter, use a parametric prior with el.prior(family, ...)."
+            )
+            raise ValueError(msg)
         if initializer is not None:
             msg = (
                 "A network learns a deep prior, which uses no initializer. "
                 "Set initializer=None."
             )
             raise ValueError(msg)
-
-        if network["network_specs"]["num_params"] != len(parameters):
-            msg = (
-                "The number of model parameters as "
-                "specified in the parameters section, must match the "
-                "number of parameters specified in the network."
-                f"Expected {len(parameters)} but got "
-                f"{network['network_specs']['num_params']}"
-            )
-            raise ValueError(msg)
-
-        if network["base_distribution"].__class__ != networks.BaseNormal:
-            msg = (
-                "Currently only the standard normal distribution "
-                "is implemented as base distribution. "
-                "See GitHub issue #35."
-            )
-            raise NotImplementedError(msg)

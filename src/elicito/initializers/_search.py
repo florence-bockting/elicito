@@ -6,12 +6,10 @@ import logging
 from collections.abc import Callable
 from typing import Any, Optional
 
-import tensorflow as tf
-
 from elicito.initializers._base import InitResult, _check_box
-from elicito.initializers.exact import ExactValues
 from elicito.initializers.sampling import BoxSample
 from elicito.optimizers.search import hyper_names, start_vector
+from elicito.parameters.priors import Priors
 from elicito.types import (
     ExpertDict,
     Initializer,
@@ -40,7 +38,7 @@ class _SearchStart:
 
     def search(  # noqa: PLR0913
         self,
-        expert_elicited_statistics: dict[str, tf.Tensor],
+        expert_elicited_statistics: dict[str, Any],
         parameters: list[Parameter],
         trainer: Trainer,
         model: Callable[..., Any],
@@ -55,7 +53,7 @@ class _SearchStart:
 
     def propose(  # noqa: PLR0913
         self,
-        expert_elicited_statistics: dict[str, tf.Tensor],
+        expert_elicited_statistics: dict[str, Any],
         initializer: Initializer,
         parameters: list[Parameter],
         trainer: Trainer,
@@ -99,19 +97,18 @@ class _SearchStart:
                 max_evals=iterations,
                 seed=seed,
             )
-        return ExactValues().propose(
-            expert_elicited_statistics=expert_elicited_statistics,
-            initializer=initializer,
-            parameters=parameters,
+        # the box and the search work on the unconstrained scale, so the values
+        # go into the prior as they are (exact values of a user do not)
+        prior_model = Priors(
+            ground_truth=False,
+            init_matrix_slice=initializer["hyperparams"],
             trainer=trainer,
-            optimizer=optimizer,
-            model=model,
-            targets=targets,
-            network=network,
+            parameters=parameters,
+            network=None,
             expert=expert,
             seed=seed,
-            progress=progress,
         )
+        return InitResult(prior_model=prior_model)
 
     def dry_run_slice(
         self,

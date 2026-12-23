@@ -4,8 +4,6 @@ Protocol of the prior-learning methods, and their registry
 
 from typing import Any, Protocol
 
-import tensorflow as tf
-
 from elicito.parameters.deep import DeepPrior
 from elicito.parameters.parametric import ParametricPrior
 from elicito.types import (
@@ -19,12 +17,13 @@ class PriorMethod(Protocol):
     """Behaviour that differs between the prior-learning methods."""
 
     name: str
+    keeps_gradients: bool
 
     def build(
         self,
         parameters: list[Parameter],
         network: NFDict | None,
-        init_matrix_slice: dict[str, tf.Tensor] | None,
+        init_matrix_slice: dict[str, Any] | None,
         seed: int,
     ) -> Any:
         """Create the trainable prior object."""
@@ -49,7 +48,13 @@ class PriorMethod(Protocol):
     def new_history(
         self, prior_model: Any, parameters: list[Parameter]
     ) -> dict[str, Any]:
-        """Create the per-epoch record, seeded with the initial values."""
+        """Create the per-epoch record."""
+        ...
+
+    def epoch_record(
+        self, prior_sim: Any, trainable_vars: Any, parameters: list[Parameter]
+    ) -> dict[str, Any]:
+        """Return this epoch's values as arrays; works inside a compiled step."""
         ...
 
     def record_epoch(

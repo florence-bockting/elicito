@@ -8,7 +8,7 @@ Bayesian model that accurately reflect the expectations of a domain expert.
 With its modular framework `elicito` supports
 
 + a wide range of generative models (statistical model describing the data-generating process),
-  written in TensorFlow or in PyMC,
+  written in JAX with NumPyro, or in PyMC,
 + different types of expert knowledge (which information is extracted from the domain expert?)
 + various types of elicitation techniques (how the information is extracted from the domain expert)
 + loss functions (criterion used to match expert knowledge with simulated model quantities)
@@ -67,7 +67,7 @@ The main arguments of `Elicit`:
 + `network`: the normalizing flow of a joint, non-parametric prior. Without a
   network, `elicito` learns one parametric prior for each parameter.
 + `optimizer`: `"auto"` (CMA-ES for parametric priors, Adam for a deep prior),
-  `"cmaes"`, `"adam"`, or a `tf.keras` optimizer.
+  `"cmaes"`, `"adam"`, or an optax optimizer, such as `optax.adam(0.05)`.
 + `initializer`: the start values of the hyperparameters for gradient descent.
 + `seeds`, `epochs`, `B`, `num_samples`: the replications, the length of the
   training, the batch size and the number of prior samples.

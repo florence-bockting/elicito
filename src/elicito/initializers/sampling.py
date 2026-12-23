@@ -6,13 +6,14 @@ import logging
 from collections.abc import Callable, Iterable
 from typing import Any, Optional, Union
 
+import equinox as eqx
+import jax
+import jax.numpy as jnp
 import numpy as np
-import tensorflow as tf
-import tensorflow_probability as tfp  # type: ignore
+from scipy.stats import qmc
 
 from elicito import models
 from elicito._progress import ProgressTable
-from elicito.exceptions import MissingOptionalDependencyError
 from elicito.initializers._base import InitResult, _check_box, _select_candidate
 from elicito.losses import total_loss
 from elicito.optimizers import sgd
@@ -27,7 +28,6 @@ from elicito.types import (
     Uniform,
 )
 
-tfd = tfp.distributions
 logger = logging.getLogger(__name__)
 
 
@@ -47,7 +47,7 @@ class BoxSample:
 
     def propose(  # noqa: PLR0913
         self,
-        expert_elicited_statistics: dict[str, tf.Tensor],
+        expert_elicited_statistics: dict[str, Any],
         initializer: Initializer,
         parameters: list[Parameter],
         trainer: Trainer,
@@ -159,9 +159,6 @@ def uniform_samples(  # noqa: PLR0913, PLR0912, PLR0915
         samples from the uniform distribution.
 
     """
-    # set seed
-    tf.random.set_seed(seed)
-
     # Validate n_samples
     if not isinstance(n_samples, int) or n_samples <= 0:
         msg = "n_samples must be a positive integer."
@@ -175,12 +172,6 @@ def uniform_samples(  # noqa: PLR0913, PLR0912, PLR0915
     if method not in ["sobol", "lhs", "random"]:
         msg = "Unsupported method. Choose from 'sobol', 'lhs', or 'random'."
         raise ValueError(msg)
-
-    if method in ("sobol", "lhs"):
-        try:
-            from scipy.stats import qmc
-        except ImportError as exc:
-            raise MissingOptionalDependencyError("scipy", requirement="scipy") from exc
 
     # counter number of hyperparameters
     n_hypparam = 0
@@ -209,10 +200,11 @@ def uniform_samples(  # noqa: PLR0913, PLR0912, PLR0915
                     name_hyper.append(name)
 
         # make sure type is correct
-        mean = tf.cast(mean, tf.float32)
-        radius = tf.cast(radius, tf.float32)
+        mean = jnp.asarray(mean, dtype=jnp.float32)
+        radius = jnp.asarray(radius, dtype=jnp.float32)
 
         sampler: Union[qmc.LatinHypercube, qmc.Sobol]
+        sample_data: Any
         # Generate samples based on the chosen method
         if method == "sobol":
             sampler = qmc.Sobol(d=n_hypparam, seed=seed)
@@ -221,15 +213,12 @@ def uniform_samples(  # noqa: PLR0913, PLR0912, PLR0915
             sampler = qmc.LatinHypercube(d=n_hypparam, seed=seed)
             sample_data = sampler.random(n=n_samples)
         elif method == "random":
-            uniform_samples = tfd.Uniform(
-                tf.subtract(mean, radius), tf.add(mean, radius)
-            ).sample((n_samples, n_hypparam))
-        # Inverse transform
-        if method in ("sobol", "lhs"):
-            sample_dat = tf.cast(tf.convert_to_tensor(sample_data), tf.float32)
-            uniform_samples = tfd.Uniform(
-                tf.subtract(mean, radius), tf.add(mean, radius)
-            ).quantile(sample_dat)
+            sample_data = jax.random.uniform(
+                jax.random.key(seed), (n_samples, n_hypparam)
+            )
+        # inverse transform of the unit design to the box
+        unit = jnp.asarray(sample_data, dtype=jnp.float32)
+        uniform_samples = mean - radius + 2.0 * radius * unit
         # store initialization results per hyperparameter
         for j, name in zip(range(n_hypparam), name_hyper):
             res_dict[name] = uniform_samples[:, j]
@@ -252,30 +241,19 @@ def uniform_samples(  # noqa: PLR0913, PLR0912, PLR0915
             sampler = qmc.LatinHypercube(d=len(hyppar), seed=seed)
             sample_data = sampler.random(n=n_samples)
 
-        for column, (i, j, n) in enumerate(zip(mean, radius, hyppar)):
-            i_casted = tf.cast(i, tf.float32)
-            j_casted = tf.cast(j, tf.float32)
-
-            if method == "random":
-                uniform_samples = tfd.Uniform(
-                    tf.subtract(i_casted, j_casted),
-                    tf.add(i_casted, j_casted),
-                ).sample((n_samples,))
-            else:
-                tensor_data = tf.convert_to_tensor(sample_data[:, column])
-                # Inverse transform
-                sample_dat = tf.cast(tensor_data, tf.float32)
-                uniform_samples = tfd.Uniform(
-                    tf.subtract(i_casted, j_casted),
-                    tf.add(i_casted, j_casted),
-                ).quantile(sample_dat)
-
-            res_dict[n] = uniform_samples
+        if method == "random":
+            sample_data = jax.random.uniform(
+                jax.random.key(seed), (n_samples, len(hyppar))
+            )
+        unit = jnp.asarray(sample_data, dtype=jnp.float32)
+        for column, (center, half_width, n) in enumerate(zip(mean, radius, hyppar)):
+            # inverse transform of the unit design to the box
+            res_dict[n] = center - half_width + 2.0 * half_width * unit[:, column]
     return res_dict
 
 
 def init_runs(  # noqa: PLR0913
-    expert_elicited_statistics: dict[str, tf.Tensor],
+    expert_elicited_statistics: dict[str, Any],
     initializer: Initializer,
     parameters: list[Parameter],
     trainer: Trainer,
@@ -301,7 +279,7 @@ def init_runs(  # noqa: PLR0913
         User-input from [`initializer`][elicito.initializers.spec.initializer].
 
     parameters
-        User-input from [`parameter`][elicito.specs.parameter].
+        User-input from [`prior`][elicito.specs.prior].
 
     trainer
         Training settings of [`Elicit`][elicito.elicit.Elicit].
@@ -311,15 +289,15 @@ def init_runs(  # noqa: PLR0913
         the warm-up epochs of a candidate.
 
     model
-        Generative model: a callable that takes the prior samples.
+        Generative model: a callable that takes one draw of the parameters
+        and a key.
 
     targets
         User-input from a target constructor such as
         [`quantiles`][elicito.specs.quantiles].
 
     network
-        User-input from one of the methods implemented in the
-        [`networks`][elicito.parameters.networks] module.
+        User-input from [`flow`][elicito.specs.flow].
 
     expert
         User-input from [`Expert`][elicito.specs.Expert].
@@ -345,12 +323,9 @@ def init_runs(  # noqa: PLR0913
 
     """
     # create a copy of the seed variable for incremental increase of seed
-    # for each initialization run. It stays a Python integer: a tensor seed
-    # reaches `tf.random.set_seed`, and the graph of a compiled forward pass
-    # then cannot read the global seed.
+    # for each initialization run. It stays a Python integer, from which each
+    # run makes its own JAX keys.
     seed_copy = int(seed)
-    # set seed
-    tf.random.set_seed(seed)
     # initialize saving of results
     loss_list = []
     init_var_list = []
@@ -405,7 +380,7 @@ def init_runs(  # noqa: PLR0913
             warmup_trainer["epochs"] = warmup_epochs
             warmup_trainer["progress"] = 0
 
-            history, _ = sgd.sgd_training(
+            history, results = sgd.sgd_training(
                 expert_elicited_statistics=expert_elicited_statistics,
                 prior_model_init=prior_model,
                 trainer=warmup_trainer,
@@ -416,14 +391,21 @@ def init_runs(  # noqa: PLR0913
                 seed=seed_copy,
                 progress=0,
             )
+            # the training returns new values; it does not change `prior_model`
+            learned = {
+                name: jnp.asarray(value)
+                for name, value in results["learned_weights"].items()
+            }
+            prior_model = eqx.tree_at(lambda p: p.init_priors, prior_model, learned)
             # sgd_training stores a scalar; the epoch-0 branch and
             # _outputs.create_init_group both expect shape (1,)
-            loss = tf.reshape(history["loss"][-1], (1,))
+            loss = jnp.reshape(history["loss"][-1], (1,))
+            target_quantities = results["target_quantities"]
         else:
             # simulate from priors and generative model and compute the
             # elicited statistics corresponding to the initial hyperparameters
             (training_elicited_statistics, _, _, target_quantities) = (
-                models.one_forward_simulation(
+                models.simulate_and_elicit(
                     prior_model=prior_model, model=model, targets=targets, seed=seed
                 )
             )
@@ -436,17 +418,17 @@ def init_runs(  # noqa: PLR0913
                 targets=targets,
             )
 
-            # A quantile query hides an overflow: the 95% quantile of a sample
-            # with a few infinite draws is still finite. A candidate that
-            # overflows must not be selected, so mark it as failed here.
-            if not models.all_finite(target_quantities):
-                loss = tf.fill(tf.shape(loss), tf.constant(np.nan, loss.dtype))
+        # A quantile query hides an overflow: the 95% quantile of a sample
+        # with a few infinite draws is still finite. A candidate that
+        # overflows must not be selected, so mark it as failed here.
+        if not models.all_finite(target_quantities):
+            loss = jnp.full_like(loss, jnp.nan)
         # save loss value, initial hyperparameter values and initialized prior
         # model for each run
         init_var_list.append(prior_model)
-        save_prior.append(prior_model.trainable_variables)
-        loss_list.append(loss.numpy())
-        bar.update(loss=float(tf.squeeze(loss)))
+        save_prior.append(prior_model.init_priors)
+        loss_list.append(np.asarray(loss))
+        bar.update(loss=float(jnp.squeeze(loss)))
     bar.close()
 
     # A candidate with a non-finite loss cannot be used as a start value. It

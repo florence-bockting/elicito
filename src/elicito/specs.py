@@ -3,21 +3,16 @@ Constructors for the building blocks of an elicitation method
 """
 
 import inspect
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
-import tensorflow as tf
-import tensorflow_probability as tfp  # type: ignore
+import jax.numpy as jnp
+from numpyro.distributions import constraints, transforms
 
 from elicito import losses
-from elicito.parameters.bijections import (
-    DoubleBound,
-    LowerBound,
-    UpperBound,
-)
-from elicito.parameters.bijections import identity as identity_bijection
 from elicito.types import (
     ExpertDict,
     Hyper,
+    NFDict,
     Parameter,
     Partial,
     QueriesDict,
@@ -25,12 +20,98 @@ from elicito.types import (
     VariableType,
 )
 
-tfd = tfp.distributions
+INF = float("inf")
+
+
+def _transform(lower: float, upper: float) -> tuple[Any, str]:
+    """
+    Transform from the real line into the interval (lower, upper)
+
+    A bound on one side uses the softplus, bounds on both sides the logit.
+
+    Parameters
+    ----------
+    lower
+        Lower bound, or ``-inf``.
+
+    upper
+        Upper bound, or ``inf``.
+
+    Returns
+    -------
+    transform, name :
+        The NumPyro transform and its short name.
+    """
+    if lower != -INF and upper == INF:
+        parts = [transforms.SoftplusTransform(), transforms.AffineTransform(lower, 1.0)]
+        return transforms.ComposeTransform(parts), "softplusL"
+    if lower == -INF and upper != INF:
+        parts = [
+            transforms.SoftplusTransform(),
+            transforms.AffineTransform(upper, -1.0),
+        ]
+        return transforms.ComposeTransform(parts), "softplusU"
+    if lower != -INF and upper != INF:
+        parts = [
+            transforms.SigmoidTransform(),
+            transforms.AffineTransform(lower, upper - lower),
+        ]
+        return transforms.ComposeTransform(parts), "invlogit"
+    return transforms.IdentityTransform(), "identity"
+
+
+def _check_argument(family: Any, arg: str) -> None:
+    """Raise if the family has no argument of this name"""
+    if arg not in inspect.signature(family).parameters:
+        msg = f"{family.__name__} has no argument '{arg}'."
+        raise ValueError(msg)
+
+
+def _infer(family: Any, arg: str, hyp: Hyper) -> Hyper:
+    """Take the transform of a hyperparameter without bounds from the family"""
+    if hyp["lower"] is not None or hyp["upper"] is not None:
+        return hyp
+    support = getattr(family, "arg_constraints", None)
+    if support is None:
+        msg = (
+            f"{family.__name__} gives no constraint for '{arg}'. Give the "
+            f"bounds with el.hyper('{hyp['name']}', lower=..., upper=...)."
+        )
+        raise ValueError(msg)
+    constraint = support.get(arg)
+    if isinstance(constraint, type(constraints.dependent)):
+        msg = (
+            f"The constraint of '{arg}' in {family.__name__} depends on other "
+            f"arguments. Give the bounds with el.hyper('{hyp['name']}', "
+            "lower=..., upper=...)."
+        )
+        raise ValueError(msg)  # noqa: TRY004
+    # a vector of bounded values keeps its bounds on the base constraint
+    while isinstance(constraint, constraints.independent):
+        constraint = constraint.base_constraint
+    if isinstance(constraint, type(constraints.simplex)):
+        msg = (
+            f"'{arg}' of {family.__name__} lies on the simplex, which elicito "
+            "cannot learn. Learn the logits instead, for example with "
+            "dist.CategoricalLogits."
+        )
+        raise ValueError(msg)  # noqa: TRY004
+    lower = float(getattr(constraint, "lower_bound", -INF))
+    upper = float(getattr(constraint, "upper_bound", INF))
+    transform, name = _transform(lower, upper)
+    return Hyper(
+        **{
+            **hyp,
+            "constraint": transform,
+            "unconstrain": transform.inv,
+            "constraint_name": name,
+        }
+    )
 
 
 class Dtype:
     """
-    Create a tensorflow scalar or array depending on the vtype attribute.
+    Create a JAX scalar or array depending on the vtype attribute.
 
     Attributes
     ----------
@@ -63,7 +144,7 @@ class Dtype:
         self.vtype = vtype
         self.dim = dim
 
-    def __call__(self, x: tf.Tensor) -> tf.Tensor:
+    def __call__(self, x: Any) -> Any:
         """
         Apply data type to input x
 
@@ -77,23 +158,20 @@ class Dtype:
         :
             input x with correct type
         """
-        if self.vtype == VariableType.real:
-            dtype_dim = tf.cast(x, dtype=tf.float32)
+        value = jnp.asarray(x, dtype=jnp.float32)
         if self.vtype == VariableType.array:
-            dtype_dim = tf.constant(x, dtype=tf.float32, shape=(self.dim,))
+            return jnp.broadcast_to(value, (self.dim,))
         if self.vtype == VariableType.cov:
-            dtype_dim = tf.constant(x, dtype=tf.float32, shape=(self.dim, self.dim))
+            return jnp.broadcast_to(value, (self.dim, self.dim))
         if self.vtype == VariableType.cov2tril:
-            dtype_dim = tf.linalg.cholesky(
-                tf.constant(x, dtype=tf.float32, shape=(self.dim, self.dim))
-            )
-        return dtype_dim
+            return jnp.linalg.cholesky(jnp.broadcast_to(value, (self.dim, self.dim)))
+        return value
 
 
 def hyper(  # noqa: PLR0913
     name: str,
-    lower: float = float("-inf"),
-    upper: float = float("inf"),
+    lower: float | None = None,
+    upper: float | None = None,
     vtype: VariableType = VariableType.real,
     dim: int = 1,
     shared: bool = False,
@@ -115,7 +193,9 @@ def hyper(  # noqa: PLR0913
     vtype
         Hyperparameter type. Either "real", "array",
         "cov" or "cov2tril" (lower triangular of
-        covariance matrix realised via cholesky(cov))
+        covariance matrix realised via cholesky(cov)).
+        [`Elicit`][elicito.elicit.Elicit] learns only "real"
+        hyperparameters, and rejects the other types.
 
     dim
         Dimensionality of variable.
@@ -165,7 +245,7 @@ def hyper(  # noqa: PLR0913
         msg = "Upper must be either 'inf' or a float." "Other strings are not allowed."
         raise ValueError(msg)
 
-    if lower > upper:
+    if lower is not None and upper is not None and lower > upper:
         msg = "The value for 'lower' must be smaller than the value for 'upper'."
         raise ValueError(msg)
 
@@ -182,38 +262,23 @@ def hyper(  # noqa: PLR0913
         msg = "For vtype='array', the 'dim' argument must have a value greater 1."
         raise ValueError(msg)
 
-    # constraints
-    # only lower bound
-    if (lower != float("-inf")) and (upper == float("inf")):
-        lower_bound = LowerBound(lower=lower)
-        transform = lower_bound.inverse
-        unconstrain = lower_bound.forward
-        constraint_name = "softplusL"
-    # only upper bound
-    elif (upper != float("inf")) and (lower == float("-inf")):
-        upper_bound = UpperBound(upper=upper)
-        transform = upper_bound.inverse
-        unconstrain = upper_bound.forward
-        constraint_name = "softplusU"
-    # upper and lower bound
-    elif (upper != float("inf")) and (lower != float("-inf")):
-        double_bound = DoubleBound(lower=lower, upper=upper)
-        transform = double_bound.inverse  # type: ignore
-        unconstrain = double_bound.forward  # type: ignore
-        constraint_name = "invlogit"
-    # unbounded
+    # without bounds, el.prior takes the transform from the family
+    if lower is None and upper is None:
+        transform, constraint_name = _transform(-INF, INF)
     else:
-        transform = identity_bijection  # type: ignore
-        unconstrain = identity_bijection
-        constraint_name = "identity"
+        transform, constraint_name = _transform(
+            -INF if lower is None else lower, INF if upper is None else upper
+        )
 
     # value type
     dtype_dim = Dtype(vtype, dim)
 
     hyper_dict: Hyper = dict(
         name=name,
+        lower=lower,
+        upper=upper,
         constraint=transform,
-        unconstrain=unconstrain,
+        unconstrain=transform.inv,
         constraint_name=constraint_name,
         vtype=dtype_dim,
         dim=dim,
@@ -223,102 +288,125 @@ def hyper(  # noqa: PLR0913
     return hyper_dict
 
 
-def parameter(
-    name: str,
-    family: Optional[Any] = None,
-    hyperparams: Optional[dict[str, Hyper]] = None,
-    lower: float = float("-inf"),
-    upper: float = float("inf"),
+def prior(
+    family: Any = None,
+    *,
+    lower: float = -INF,
+    upper: float = INF,
+    **hyperparameters: Any,
 ) -> Parameter:
     """
-    Specify model parameters.
+    Specify the prior of a model parameter
+
+    The name of the parameter is its key in the ``parameters`` dict.
 
     Parameters
     ----------
-    name
-        Custom name of parameter.
-
     family
-        Prior distribution family for model parameter.
-        Only required for ``parametric_prior`` method.
-        Must be a member of [`tfp.distributions`](https://www.tensorflow.org/probability/api_docs/python/tfp/distributions).
+        NumPyro distribution class, for example `dist.Normal`. Without a
+        family, a deep prior learns the distribution of the parameter.
 
-    hyperparams
-        Hyperparameters of distribution as specified in **family**.
-        Only required for ``parametric_prior`` method.
-        Structure of dictionary: *keys* must match arguments of
-        [`tfp.distributions`](https://www.tensorflow.org/probability/api_docs/python/tfp/distributions)
-        object and *values* have to be specified using the [`hyper`][elicito.specs.hyper]
-        method.
+    lower, upper
+        Bounds of the parameter itself, for a deep prior.
 
-    lower
-        Only used if ``method = "deep_prior"``.
-        Lower bound of parameter.
-
-    upper
-        Only used if ``method = "deep_prior"``.
-        Upper bound of parameter.
+    **hyperparameters
+        One keyword argument for each argument of the family. A string names
+        a trainable hyperparameter; `el.hyper` gives it options; a number is
+        a fixed value. A hyperparameter without bounds takes the constraint
+        of the family argument, for example a positive `scale`.
 
     Returns
     -------
-    param_dict : dict
-        Dictionary including all model (hyper)parameter settings.
+    param_dict :
+        Specification of the prior.
 
     Raises
     ------
     ValueError
-        ``hyperparams`` value is a dict with keys corresponding to arguments of
-        tfp.distributions object in 'family'. Raises error if key does not
-        correspond to any argument of distribution.
+        The family has no argument of a given name, or gives no constraint
+        for a hyperparameter without bounds.
 
     Examples
     --------
-    >>> el.parameter(name="beta0",  # doctest: +SKIP
-    >>>              family=tfd.Normal,  # doctest: +SKIP
-    >>>              hyperparams=dict(loc=el.hyper("mu0"),  # doctest: +SKIP
-    >>>                               scale=el.hyper("sigma0", lower=0)  # doctest: +SKIP
-    >>>                               )  # doctest: +SKIP
-    >>>              )  # doctest: +SKIP
-
-    """  # noqa: E501
-    # check whether keys of hyperparams dict correspond to arguments of family
-    if hyperparams is not None:
-        for key in hyperparams:
-            if key not in inspect.getfullargspec(family)[0]:
-                raise ValueError(  # noqa: TRY003
-                    f"'{family.__module__.split('.')[-1]}'"
-                    f" family has no argument '{key}'. Check keys of "
-                    "'hyperparams' dict."
-                )
-
-    # constraints
-    # only lower bound
-    if (lower != float("-inf")) and (upper == float("inf")):
-        lower_bound = LowerBound(lower)
-        transform = lower_bound.inverse
-        constraint_name: str = "softplusL"
-    # only upper bound
-    elif (upper != float("inf")) and (lower == float("-inf")):
-        upper_bound = UpperBound(upper)
-        transform = upper_bound.inverse
-        constraint_name = "softplusU"
-    # upper and lower bound
-    elif (upper != float("inf")) and (lower != float("-inf")):
-        double_bound = DoubleBound(lower, upper)
-        transform = double_bound.inverse  # type: ignore
-        constraint_name = "invlogit"
-    # unbounded
-    else:
-        transform = identity_bijection  # type: ignore
-        constraint_name = "identity"
-
+    >>> el.prior(dist.Normal, loc="mu0", scale="sigma0")  # doctest: +SKIP
+    >>> el.prior(dist.HalfNormal, scale=el.hyper("s", shared=True))  # doctest: +SKIP
+    """
+    if family is None and hyperparameters:
+        msg = "A prior without a family takes no hyperparameters."
+        raise ValueError(msg)
+    hyperparams: dict[str, Hyper] = {}
+    fixed: dict[str, Any] = {}
+    for arg, value in hyperparameters.items():
+        _check_argument(family, arg)
+        spec = hyper(value) if isinstance(value, str) else value
+        if isinstance(spec, dict):
+            hyperparams[arg] = _infer(family, arg, spec)  # type: ignore [arg-type]
+        else:
+            fixed[arg] = spec
+    transform, constraint_name = _transform(lower, upper)
     return Parameter(
-        name=name,
+        name="",
         family=family,
-        hyperparams=hyperparams,
+        hyperparams=None if family is None else hyperparams,
         constraint_name=constraint_name,
-        constraint=transform,  # type: ignore
+        constraint=transform,
+        fixed=fixed,
+        lower=float(lower),
+        upper=float(upper),
     )
+
+
+def flow(
+    num_layers: int = 3, width: int = 128, depth: int = 2, act_norm: bool = True
+) -> NFDict:
+    """
+    Specify the normalizing flow of a deep prior
+
+    The flow stacks coupling layers. Each layer normalizes its input
+    (ActNorm), permutes the parameters, and scales and shifts each half of
+    them, given the other half. The number of parameters comes from the
+    ``parameters`` of `Elicit`.
+
+    Parameters
+    ----------
+    num_layers
+        Number of coupling layers.
+
+    width
+        Number of units in each hidden layer of the networks that compute
+        the scales and shifts.
+
+    depth
+        Number of hidden layers of these networks.
+
+    act_norm
+        Whether each layer starts with ActNorm.
+
+    Returns
+    -------
+    network :
+        Specification of the flow.
+
+    Raises
+    ------
+    ValueError
+        ``num_layers``, ``width`` or ``depth`` is smaller than 1.
+
+    Examples
+    --------
+    >>> el.flow()  # doctest: +SKIP
+    >>> el.flow(num_layers=4, width=64)  # doctest: +SKIP
+    """
+    for name, value in (("num_layers", num_layers), ("width", width), ("depth", depth)):
+        if value < 1:
+            msg = f"'{name}' must be 1 or more. Got {name}={value}."
+            raise ValueError(msg)
+    return NFDict(num_layers=num_layers, width=width, depth=depth, act_norm=act_norm)
+
+
+def _name_priors(priors: dict[str, Parameter]) -> list[Parameter]:
+    """Turn the dict of priors into the list of named parameters"""
+    return [Parameter(**{**p, "name": name}) for name, p in priors.items()]
 
 
 class Queries:
@@ -424,6 +512,7 @@ def quantiles(  # noqa: PLR0913
     probs: tuple[float, ...] = (0.05, 0.5, 0.95),
     weight: float = 1.0,
     loss: Callable[..., Any] | None = None,
+    per_draw: bool = True,
 ) -> Target:
     """
     Ask the expert for quantiles of a model output.
@@ -435,7 +524,8 @@ def quantiles(  # noqa: PLR0913
 
     output
         Model output to summarize. A string names a model output. A callable
-        receives the model outputs by argument name. The default is ``name``.
+        receives the model outputs of one draw by argument name. The default
+        is ``name``.
 
     select
         Part of the output to keep. An integer indexes the last axis. A
@@ -451,6 +541,11 @@ def quantiles(  # noqa: PLR0913
     loss
         Loss between the expert answer and the model statistic. The default
         is ``MMD2(kernel="energy")``.
+
+    per_draw
+        Whether a callable ``output`` runs for one draw at a time, as the
+        model does. With ``False`` it receives all draws at once, with the
+        shape ``(B, num_samples, ...)``.
 
     Returns
     -------
@@ -468,15 +563,17 @@ def quantiles(  # noqa: PLR0913
         loss=losses.MMD2(kernel="energy") if loss is None else loss,
         weight=weight,
         select=select,
+        per_draw=per_draw,
     )
 
 
-def identity(
+def identity(  # noqa: PLR0913
     name: str,
     output: str | Callable[..., Any] | None = None,
     select: int | dict[str, Any] | None = None,
     weight: float = 1.0,
     loss: Callable[..., Any] | None = None,
+    per_draw: bool = True,
 ) -> Target:
     """
     Ask the expert for draws of a model output.
@@ -488,7 +585,8 @@ def identity(
 
     output
         Model output to compare. A string names a model output. A callable
-        receives the model outputs by argument name. The default is ``name``.
+        receives the model outputs of one draw by argument name. The default
+        is ``name``.
 
     select
         Part of the output to keep. An integer indexes the last axis. A
@@ -502,6 +600,11 @@ def identity(
         Loss between the expert answer and the model output. The default
         is ``MMD2(kernel="energy")``.
 
+    per_draw
+        Whether a callable ``output`` runs for one draw at a time, as the
+        model does. With ``False`` it receives all draws at once, with the
+        shape ``(B, num_samples, ...)``.
+
     Returns
     -------
     target :
@@ -514,6 +617,7 @@ def identity(
         loss=losses.MMD2(kernel="energy") if loss is None else loss,
         weight=weight,
         select=select,
+        per_draw=per_draw,
     )
 
 
@@ -649,8 +753,8 @@ class Expert:
         ground_truth
             True prior distribution(s). *Keys* refer to parameter names and
             *values* to prior distributions implemented as
-            [`tfp.distributions`](https://www.tensorflow.org/probability/api_docs/python/tfp/distributions)
-            object with predetermined hyperparameter values.
+            [NumPyro distributions](https://num.pyro.ai/en/stable/distributions.html)
+            with predetermined hyperparameter values.
             You can specify a prior distribution for each model parameter or
             a joint prior for all model parameters at once or any approach in
             between. Only requirement is that the dimensionality of all priors
@@ -672,28 +776,24 @@ class Expert:
 
         Examples
         --------
+        >>> import numpyro.distributions as dist  # doctest: +SKIP
         >>> el.expert.simulator(  # doctest: +SKIP
         >>>     ground_truth = {  # doctest: +SKIP
-        >>>         "beta0": tfd.Normal(loc=5, scale=1),  # doctest: +SKIP
-        >>>         "beta1": tfd.Normal(loc=2, scale=1),  # doctest: +SKIP
-        >>>         "sigma": tfd.HalfNormal(scale=10.0),  # doctest: +SKIP
+        >>>         "beta0": dist.Normal(loc=5, scale=1),  # doctest: +SKIP
+        >>>         "beta1": dist.Normal(loc=2, scale=1),  # doctest: +SKIP
+        >>>         "sigma": dist.HalfNormal(scale=10.0),  # doctest: +SKIP
         >>>     },  # doctest: +SKIP
         >>>     num_samples = 10_000  # doctest: +SKIP
         >>> )  # doctest: +SKIP
 
-        >>> el.expert.simulator(  # doctest: +SKIP
-        >>>     ground_truth = {  # doctest: +SKIP
-        >>>         "betas": tfd.MultivariateNormalDiag(  # doctest: +SKIP
-        >>>                 [5.,2.], [1.,1.]),  # doctest: +SKIP
-        >>>         "sigma": tfd.HalfNormal(scale=10.0),  # doctest: +SKIP
-        >>>     },  # doctest: +SKIP
-        >>>     num_samples = 10_000  # doctest: +SKIP
-        >>> )  # doctest: +SKIP
+        A joint distribution covers several parameters, in the order of
+        the model:
 
         >>> el.expert.simulator(  # doctest: +SKIP
         >>>     ground_truth = {  # doctest: +SKIP
-        >>>         "thetas": tfd.MultivariateNormalDiag([5.,2.,1.],  # doctest: +SKIP
-        >>>                                              [1.,1.,1.]),  # doctest: +SKIP
+        >>>         "betas": dist.Normal(  # doctest: +SKIP
+        >>>             jnp.array([5., 2.]), 1.).to_event(1),  # doctest: +SKIP
+        >>>         "sigma": dist.HalfNormal(scale=10.0),  # doctest: +SKIP
         >>>     },  # doctest: +SKIP
         >>>     num_samples = 10_000  # doctest: +SKIP
         >>> )  # doctest: +SKIP

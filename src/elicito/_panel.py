@@ -10,10 +10,9 @@ import inspect
 from collections.abc import Callable
 from typing import Any
 
-import tensorflow as tf
-import tensorflow_probability as tfp  # type: ignore
+import jax
+import jax.numpy as jnp
 
-from elicito.parameters._base import seed_pair
 from elicito.specs import hyper
 from elicito.types import Hyper, Parameter, Target
 
@@ -115,9 +114,9 @@ class Model:
     """
     Run the model of one expert for each expert in the panel
 
-    With ``pooled=False``, the prior samples hold the parameters of every
-    expert, in the order of the experts. With ``pooled=True``, all experts
-    share one prior, so the model runs once.
+    The model is written for one draw. With ``pooled=False``, it takes the
+    parameters of every expert by suffixed name. With ``pooled=True``, all
+    experts share one prior, so the model runs once.
     """
 
     def __init__(
@@ -130,24 +129,27 @@ class Model:
         self.model = model
         self.n_experts = n_experts
         self.pooled = pooled
-        # outputs of the correlation targets: the prior samples of an expert
+        # outputs of the correlation targets: the parameters of an expert
         self.correlations = correlations
-        self._takes_seed = "seed" in inspect.signature(model).parameters
 
-    def __call__(self, prior_samples: Any, seed: Any = None) -> dict[str, Any]:
+    def __call__(self, *, key: Any, **params: Any) -> dict[str, Any]:
         """Return the outputs of every expert, keyed by suffixed name"""
         n_runs = 1 if self.pooled else self.n_experts
-        samples = tf.split(prior_samples, n_runs, axis=-1)
-        seeds = (
-            tfp.random.split_seed(seed_pair(0) if seed is None else seed, n=n_runs)
-            if self._takes_seed
-            else [None] * n_runs
-        )
+        keys = jax.random.split(key, n_runs)
         runs = []
         for run in range(n_runs):
-            kwargs = {"seed": seeds[run]} if self._takes_seed else {}
-            outputs = dict(self.model(samples[run], **kwargs))
-            outputs.update({name: samples[run] for name in self.correlations})
+            if self.pooled:
+                own = params
+            else:
+                end = f"__e{run}"
+                own = {
+                    name[: -len(end)]: value
+                    for name, value in params.items()
+                    if name.endswith(end)
+                }
+            outputs = dict(self.model(**own, key=keys[run]))
+            values = jnp.concatenate([jnp.atleast_1d(v) for v in own.values()])
+            outputs.update({name: values for name in self.correlations})
             runs.append(outputs)
 
         panel = {}

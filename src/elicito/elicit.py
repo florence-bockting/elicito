@@ -8,10 +8,11 @@ from collections import defaultdict
 from collections.abc import Callable
 from typing import Any
 
+import equinox as eqx
+import jax
+import jax.numpy as jnp
 import joblib
 import numpy as np
-import tensorflow as tf
-import tensorflow_probability as tfp  # type: ignore
 from joblib.externals.loky.backend.context import (  # type: ignore [import-untyped]
     get_context,
 )
@@ -28,7 +29,7 @@ from elicito import (
     parameters,
     utils,
 )
-from elicito._progress import SeedTable, notebook_sources, run_in_worker
+from elicito._progress import SeedTable, run_in_worker
 from elicito.fit import Fit, Panel
 from elicito.parameters._base import _constraints
 from elicito.parameters.priors import Priors
@@ -42,15 +43,13 @@ from elicito.types import (
     Trainer,
 )
 
-tfd = tfp.distributions
-
 
 def _expert(experts: dict[str, Any]) -> ExpertDict:
     """Wrap the answers of an expert; pass an oracle through"""
     if _is_oracle(experts):
         return experts  # type: ignore [return-value]
     data: dict[str, Any] = {
-        name: tf.expand_dims(tf.cast(tf.convert_to_tensor(value), tf.float32), 0)
+        name: jnp.expand_dims(jnp.asarray(value, dtype=jnp.float32), 0)
         for name, value in experts.items()
     }
     return dict(data=data)
@@ -117,17 +116,18 @@ def _dry_run(  # noqa: PLR0913
     trainer: Trainer,
     initializer: Initializer,
     network: NFDict | None,
-) -> tuple[dict[Any, Any], tf.Tensor, dict[Any, Any], dict[Any, Any], Any]:
+) -> tuple[dict[Any, Any], Any, dict[Any, Any], dict[Any, Any], Any]:
     """
     Run generative model in forward mode for a single epoch
 
     Parameters
     ----------
     model
-        Generative model: a callable that takes the prior samples.
+        Generative model: a callable that takes one draw of the parameters
+        and a key.
 
     parameters
-        User-input from [`parameter`][elicito.specs.parameter].
+        Named parameters from [`prior`][elicito.specs.prior].
 
     targets
         User-input from a target constructor such as
@@ -141,7 +141,7 @@ def _dry_run(  # noqa: PLR0913
 
     network
         User-input from one of the methods implemented in the
-        [`networks`][elicito.parameters.networks] module.
+        [`flow`][elicito.specs.flow].
 
     Returns
     -------
@@ -168,7 +168,7 @@ def _dry_run(  # noqa: PLR0913
     )
 
     (elicited_statistics, prior_samples, model_simulations, target_quantities) = (
-        models.one_forward_simulation(
+        models.simulate_and_elicit(
             prior_model=prior_model, model=model, targets=targets, seed=trainer["seed"]
         )
     )
@@ -191,7 +191,7 @@ class Elicit:
         self,
         model: Any,
         targets: list[Target],
-        parameters: list[Parameter] | None = None,
+        parameters: dict[str, Parameter] | None = None,
         *,
         network: NFDict | None = None,
         initializer: Initializer | None = None,
@@ -212,7 +212,9 @@ class Elicit:
         Parameters
         ----------
         model
-            a PyMC model, or a callable that takes the prior samples. Bind
+            a PyMC model, or a callable for one draw. It takes the parameters
+            as keyword arguments, named after the keys of ``parameters``, and
+            the keyword argument ``key``, a JAX PRNG key for the draw. Bind
             other model arguments with `functools.partial`.
 
         targets
@@ -220,12 +222,12 @@ class Elicit:
             such as [`quantiles`][elicito.specs.quantiles].
 
         parameters
-            list of model parameters from [`parameter`][elicito.specs.parameter].
-            Optional for a PyMC model: elicito reads its priors. A given list
-            replaces them.
+            dict of priors from [`prior`][elicito.specs.prior], keyed by
+            parameter name. Optional for a PyMC model: elicito reads its
+            priors. A given dict replaces them.
 
         network
-            normalizing flow from [`networks`][elicito.parameters.networks].
+            normalizing flow from [`flow`][elicito.specs.flow].
             A network means a deep prior: one joint prior of all parameters.
             Without a network, elicito learns one parametric prior for each
             parameter.
@@ -241,10 +243,9 @@ class Elicit:
             ([`cma_training`][elicito.optimizers.cmaes.cma_training]). It needs
             no gradient, and it can leave a local basin. It is available for
             parametric priors only. ``"adam"`` uses Adam with a learning rate
-            of 0.1. For other settings, give a
-            [`tf.keras` optimizer](https://www.tensorflow.org/api_docs/python/tf/keras/optimizers),
-            for example ``tf.keras.optimizers.Adam(learning_rate=0.01)``. Each
-            run starts with a new optimizer with these settings.
+            of 0.1. For other settings, give an
+            [optax](https://optax.readthedocs.io) optimizer, for example
+            ``optax.adam(0.01)``. Each run starts with a new optimizer state.
 
         cmaes
             settings of the CMA-ES search. ``sigma0`` is the first step size
@@ -252,8 +253,10 @@ class Elicit:
             a dictionary ``{hyperparameter name: step size}`` if the
             hyperparameters do not live on the same scale. A name that is not
             given gets the default step size. ``popsize`` is the number of
-            candidates in one generation. Ignored with a warning if the
-            optimizer is not CMA-ES.
+            candidates in one generation of the first run. A run that
+            stalls starts again with twice the population, inside the same
+            budget; ``restarts=False`` gives one run. Ignored with a warning
+            if the optimizer is not CMA-ES.
 
         seeds
             seeds of the training. One replication runs for each seed.
@@ -297,8 +300,8 @@ class Elicit:
         ValueError
             a callable model and no ``parameters``.
 
-            ``optimizer`` is not ``"auto"``, ``"cmaes"``, ``"adam"`` or a
-            tf.keras optimizer.
+            ``optimizer`` is not ``"auto"``, ``"cmaes"``, ``"adam"`` or an
+            optax optimizer.
 
             ``optimizer="cmaes"`` is given with a ``network``.
 
@@ -377,9 +380,6 @@ class Elicit:
         # overwrite global seed
         utils.SEED = self.trainer["seed"]
 
-        # set seed
-        tf.random.set_seed(utils.SEED)
-
         if self.dry_run:
             (
                 self.dry_elicits,
@@ -430,22 +430,21 @@ class Elicit:
                 sigma0 = f"{len(sigma0)} values"
             opt_str = f"{optimizers.cmaes.CMAES}(sigma0={sigma0})"
         else:
-            opt_name = self.optimizer["optimizer"].__name__
-            opt_lr = self.optimizer["learning_rate"]
-            opt_str = f"{opt_name}(lr={opt_lr})"
+            given = self.settings["optimizer"]
+            if isinstance(given, str):
+                # "adam", or "auto" with a network
+                opt_str = f"{_settings.ADAM}(lr={_settings.ADAM_LEARNING_RATE})"
+            else:
+                opt_str = "optax optimizer"
 
         get_num_hyperpar: int | str
-        if hasattr(self, "results") and self.trainer["method"] == "deep_prior":
-            get_num_hyperpar = utils.compute_num_weights(
-                self.results[0]["num_NN_weights"]  # type: ignore
-            )
-
         if (self.trainer["method"] == "deep_prior") and (self.dry_run):
-            trainable_vars = self.dry_prior_model.init_priors.trainable_variables
-            num_NN_weights = [
-                trainable_vars[i].shape for i in range(len(trainable_vars))
-            ]
-            get_num_hyperpar = utils.compute_num_weights(num_NN_weights)
+            weights = parameters.methods.get_method("deep_prior").trainable_variables(
+                self.dry_prior_model
+            )
+            get_num_hyperpar = utils.compute_num_weights(
+                [leaf.shape for leaf in jax.tree_util.tree_leaves(weights)]
+            )
 
         elif self.trainer["method"] == "parametric_prior":
             get_num_hyperpar = sum(
@@ -481,7 +480,10 @@ class Elicit:
             else:
                 summary += "Initializer: None\n"
         elif self.network is not None:
-            summary += f"Network: {self.network['inference_network'].__name__}\n"
+            net = self.network
+            summary += (
+                f"Network: flow, {net['num_layers']} layers of width {net['width']}\n"
+            )
         else:
             summary += "Network: None\n"
 
@@ -556,9 +558,6 @@ class Elicit:
                 stacklevel=2,
             )
 
-        # set seed
-        tf.random.set_seed(self.trainer["seed"])
-
         # check the answers before the old results are deleted
         expert = _expert(experts)
         _checks.check_expert(expert, self.targets, self.parameters)
@@ -587,13 +586,10 @@ class Elicit:
             # can deadlock in a multi-threaded process.
             with get_context("loky").Manager() as manager:
                 queue = manager.Queue()
-                sources = notebook_sources()
                 table = SeedTable(seeds, queue, disable=self.trainer["progress"] == 0)
                 try:
                     res = joblib.Parallel(n_jobs=min(len(seeds), os.cpu_count() or 1))(
-                        joblib.delayed(run_in_worker)(
-                            self.workflow, seed, row, queue, sources
-                        )
+                        joblib.delayed(run_in_worker)(self.workflow, seed, row, queue)
                         for row, seed in enumerate(seeds)
                     )
                 finally:
@@ -680,9 +676,10 @@ class Elicit:
             if B is not None:
                 trainer["B"] = B
 
-            prior_model = self._learned_prior_model(i, trainer, run_seed)
+            # the build seed sets the static permutations of a flow, so it
+            # stays the seed of the replication; `seed` changes the draws only
+            prior_model = self._learned_prior_model(i, trainer, int(replication_seed))
 
-            tf.random.set_seed(run_seed)
             (elicits, prior_sim, model_sim, target_quants) = models.simulate_and_elicit(
                 prior_model=prior_model,
                 model=self.model,
@@ -700,35 +697,58 @@ class Elicit:
 
         return _outputs.create_sample_tree(simulated, self.parameters)
 
-    def _learned_prior_model(
-        self, replication: int, trainer: dict[str, Any], seed: int
-    ) -> Any:
-        """Rebuild the prior model of one replication with its learned weights"""
-        weights = self.results["learned_weights"].to_dataset()
-        method = parameters.methods.get_method(self.trainer["method"])
-
+    def _prior_model(self, trainer: Any, seed: int) -> Any:
+        """Build the prior model; its weights are placeholders"""
         # the build step reads an initial value for every hyperparameter.
-        # The learned values overwrite them below, so any number does.
-        prior_model = parameters.priors.Priors(
+        # The caller overwrites them, so any number does.
+        return parameters.priors.Priors(
             ground_truth=False,
-            init_matrix_slice=defaultdict(lambda: tf.constant(0.0)),
-            trainer=trainer,  # type: ignore [arg-type]
+            init_matrix_slice=defaultdict(lambda: jnp.array(0.0)),
+            trainer=trainer,
             parameters=self.parameters,
             network=self.network,
             expert=self._answers(),
             seed=seed,
         )
-        variables = method.trainable_variables(prior_model)
-        if len(variables) != len(weights.data_vars):
+
+    def _weight_names(self) -> list[str]:
+        """Return the names of the learned weights in the results"""
+        prior_model = self._prior_model(self.trainer, self.trainer["seed"])
+        params, _ = eqx.partition(prior_model.init_priors, eqx.is_inexact_array)
+        if self.trainer["method"] == "parametric_prior":
+            return list(params)
+        return [f"weight_{j}" for j in range(len(jax.tree_util.tree_leaves(params)))]
+
+    def _learned_prior_model(
+        self, replication: int, trainer: dict[str, Any], seed: int
+    ) -> Any:
+        """Rebuild the prior model of one replication with its learned weights"""
+        weights = self.results["learned_weights"].to_dataset()
+        prior_model = self._prior_model(trainer, seed)
+        params, static = eqx.partition(prior_model.init_priors, eqx.is_inexact_array)
+        leaves, treedef = jax.tree_util.tree_flatten(params)
+        if len(leaves) != len(weights.data_vars):
             msg = (
-                f"The model has {len(variables)} trainable variables but"
+                f"The model has {len(leaves)} trainable variables but"
                 f" {len(weights.data_vars)} are stored in the results."
                 " The results belong to a different model specification."
             )
             raise ValueError(msg)
-        for j, variable in enumerate(variables):
-            variable.assign(weights[f"weight_{j}"].sel(replication=replication).values)
-        return prior_model
+
+        def stored(key: str) -> Any:
+            return jnp.asarray(weights[key].sel(replication=replication).values)
+
+        if self.trainer["method"] == "parametric_prior":
+            # keyed by hyperparameter name
+            learned = {name: stored(name) for name in params}
+        else:
+            # the float arrays of the flow, in their order
+            learned = jax.tree_util.tree_unflatten(
+                treedef, [stored(f"weight_{j}") for j in range(len(leaves))]
+            )
+        return eqx.tree_at(
+            lambda p: p.init_priors, prior_model, eqx.combine(learned, static)
+        )
 
     def hyperparameters(self, replication: int = 0) -> dict[str, float]:
         """
@@ -772,11 +792,10 @@ class Elicit:
         seed = int(self.results.history_stats.seed_replication.values[replication])
         prior_model = self._learned_prior_model(replication, dict(self.trainer), seed)
         constraints = _constraints(self.parameters)
-        values = {}
-        for var in prior_model.trainable_variables:
-            name = var.name[:-2].split(".")[1]
-            values[name] = float(constraints[name](var.numpy()))
-        return values
+        return {
+            name: float(constraints[name](value))
+            for name, value in prior_model.init_priors.items()
+        }
 
     def save(
         self,
@@ -787,19 +806,21 @@ class Elicit:
         """
         Save the eliobj on disk, with its results if it was fitted
 
-        A fitted panel of experts is saved too.
-        [`load`][elicito.elicit.load] reads the file again.
+        The file is a netCDF file. It holds the data: the results, a fitted
+        panel of experts, and the number settings. It holds no code: build
+        the eliobj again from code, and pass it to
+        [`load`][elicito.elicit.load] to read the file.
 
         Parameters
         ----------
         name
             file name of the eliobj. The file is
-            ``./results/{method}/{name}_{seed}.pkl``, with 'method'
+            ``./results/{method}/{name}_{seed}.nc``, with 'method'
             ``parametric_prior`` or ``deep_prior``, and 'seed' the first of
             the ``seeds`` of [`Elicit`][elicito.elicit.Elicit].
 
         file
-            path of the file, with or without ``.pkl``. If you give
+            path of the file, with or without ``.nc``. If you give
             ``file``, ``name`` must be ``None``.
 
         overwrite
@@ -882,7 +903,8 @@ class Elicit:
         return dict(
             model=self.model,
             targets=self.targets,
-            parameters=self.parameters,
+            # Elicit takes the dict of priors, keyed by parameter name
+            parameters={param["name"]: param for param in self.parameters},
             **self.settings,
         )
 
@@ -913,6 +935,28 @@ class Elicit:
         fit: Fit = eliobj.fit(answers)
         return fit
 
+    def _joint_inputs(self, n: int) -> dict[str, Any]:
+        """Return the arguments of the expanded setup of a pooled panel"""
+        pool = self.settings["pool"]
+        partial = pool != _settings.COMPLETE
+        correlations = [
+            t["output"]
+            for t in self.targets
+            if t["query"]["name"] == "pearson_correlation"
+        ]
+        inputs = {
+            **self._inputs(),
+            "pool": None,
+            "model": _panel.Model(self.model, n, not partial, correlations),
+            "targets": _panel.targets(self.targets, n),
+        }
+        if partial:
+            inputs["parameters"] = {
+                param["name"]: param
+                for param in _panel.parameters(self.parameters, n, pool["over"])
+            }
+        return inputs
+
     def _fit_panel(self, experts: dict[str, dict[str, Any]]) -> Panel:
         """Fit a panel of experts, as the pool says"""
         names = list(experts)
@@ -934,20 +978,7 @@ class Elicit:
         n = len(names)
         partial = pool != _settings.COMPLETE
         answers = _panel.answers([self._statistics(experts[name]) for name in names])
-        correlations = [
-            t["output"]
-            for t in self.targets
-            if t["query"]["name"] == "pearson_correlation"
-        ]
-        inputs = {
-            **self._inputs(),
-            "pool": None,
-            "model": _panel.Model(self.model, n, not partial, correlations),
-            "targets": _panel.targets(self.targets, n),
-            "parameters": _panel.parameters(self.parameters, n, pool["over"])
-            if partial
-            else self.parameters,
-        }
+        inputs = self._joint_inputs(n)
         if not partial:
             joint = self._fit_joint(inputs, answers, None)
             return Panel(names, pool, self.parameters, joint=joint, eliobj=self)
@@ -1038,7 +1069,7 @@ class Elicit:
         # run dag with optimal set of initial values
         # save results in corresp. attributes
 
-        # the optimizer is either a tf.keras class, or the name of a
+        # the optimizer is either an optax optimizer, or the name of a
         # derivative-free search
         extra: dict[str, Any] = {}
         fit_method: Callable[..., tuple[dict[Any, Any], dict[Any, Any]]]
@@ -1081,30 +1112,125 @@ class Elicit:
         return tuple((results, history))
 
 
-def _restore(stored: dict[str, Any]) -> Elicit:
-    """Build an eliobj again from what [`record`][elicito._storage.record] stored"""
-    eliobj = Elicit(
-        model=stored["model"],
-        parameters=stored["parameters"],
-        targets=stored["targets"],
-        **stored["settings"],
-    )
-    eliobj.expert = stored["expert"]
-    if stored.get("penalty") is not None:
-        eliobj.trainer["penalty"] = stored["penalty"]
-    if "results" in stored:
-        eliobj.results = stored["results"]
+def _answers_of(results: Any) -> ExpertDict:
+    """Return the answers that a fit used, from its results"""
+    oracle = "oracle" in results.children
+    stats = results["oracle" if oracle else "expert"].to_dataset()
+    # an oracle group also holds the prior samples of the ground truth
+    names = [name for name in stats.data_vars if not (oracle and name == "prior")]
+    # the answers of replication 0; the batch axis of one expert stays
+    data: dict[str, Any] = {
+        name: jnp.asarray(stats[name].isel(replication=0).values, jnp.float32)
+        for name in names
+    }
+    return dict(data=data)
+
+
+def _attach(eliobj: Elicit, results: Any) -> Elicit:
+    """Give an eliobj the saved results of its fit, if they fit its priors"""
+    results = results.copy()
+    results.name = "results"
+    eliobj.expert = _answers_of(results)
+    expected = eliobj._weight_names()
+    stored = list(results["learned_weights"].data_vars)
+    if set(expected) != set(stored):
+        msg = (
+            "The saved results do not fit the eliobj. The priors of the eliobj"
+            f" have the weights {sorted(expected)}, the file has {sorted(stored)}."
+            " Build the eliobj with the priors of the saved fit."
+        )
+        raise ValueError(msg)
+    eliobj.results = results
     return eliobj
 
 
-def load(file: str) -> "Elicit | Fit | Panel":
+def _check_specs(eliobj: Elicit, info: dict[str, Any]) -> None:
+    """Raise if the priors, targets or flow of the eliobj differ from the saved ones"""
+    for kind, current in (
+        ("priors", _storage.priors(eliobj)),
+        ("targets", _storage.targets(eliobj)),
+    ):
+        stored = info[kind]
+        differ = sorted(
+            name
+            for name in set(current) | set(stored)
+            if current.get(name) != stored.get(name)
+        )
+        if differ:
+            msg = (
+                f"The saved results do not fit the eliobj. The {kind} {differ}"
+                f" differ: the file has {[stored.get(n) for n in differ]}, the eliobj"
+                f" has {[current.get(n) for n in differ]}. Build the eliobj with the"
+                f" {kind} of the saved fit."
+            )
+            raise ValueError(msg)
+    network = _storage.plain(eliobj.network)
+    if network != info["network"]:
+        msg = (
+            f"The saved results do not fit the eliobj. The file has the flow"
+            f" {info['network']}, the eliobj has {network}. Build the eliobj with"
+            " the flow of the saved fit."
+        )
+        raise ValueError(msg)
+
+
+def _load_panel(eliobj: Elicit, data: Any, info: dict[str, Any]) -> Panel:
+    """Rebuild the saved panel on the loaded eliobj"""
+    names = info["experts"]
+    n = len(names)
+    pool = eliobj.settings["pool"]
+    # the fit of a panel of one expert ignores the pool, and so does load
+    if _storage.plain(pool) != info["pool"] and n > 1:
+        msg = (
+            f"The file holds a panel with pool={info['pool']}, but the eliobj has"
+            f" pool={pool}. Build the eliobj with the pool of the saved fit."
+        )
+        raise ValueError(msg)
+    if info["pool"] is None:
+        fits = {
+            name: Fit(
+                _attach(
+                    type(eliobj)(**{**eliobj._inputs(), "pool": None}),
+                    data[f"fits/{i}"],
+                )
+            )
+            for i, name in enumerate(names)
+        }
+        eliobj.panel = Panel(names, None, eliobj.parameters, fits=fits, eliobj=eliobj)
+        return eliobj.panel
+
+    joint = type(eliobj)(**eliobj._joint_inputs(n))
+    tau = info["tau"]
+    if pool != _settings.COMPLETE:
+        # the penalty is code: rebuild it from the saved spread of the offsets
+        joint.trainer["penalty"] = _ridge(pool["over"], tau, n)
+    eliobj.panel = Panel(
+        names,
+        pool,
+        eliobj.parameters,
+        joint=Fit(_attach(joint, data["joint"])),
+        tau=tau,
+        eliobj=eliobj,
+    )
+    return eliobj.panel
+
+
+def load(file: str, eliobj: Elicit) -> "Elicit | Fit | Panel":
     """
     Load a saved ``eliobj``
+
+    The file holds the data of the fit, not the code. Build the ``eliobj``
+    again, with the same model, targets and priors, and pass it. ``load``
+    returns a copy with the saved results; ``eliobj`` stays unfitted.
 
     Parameters
     ----------
     file
-        path where the ``eliobj`` is saved.
+        path of the file that [`save`][elicito.elicit.Elicit.save] wrote.
+
+    eliobj
+        the [`Elicit`][elicito.elicit.Elicit] object of the saved fit,
+        built from code.
 
     Returns
     -------
@@ -1113,28 +1239,52 @@ def load(file: str) -> "Elicit | Fit | Panel":
         ``Panel`` if it was fitted to a panel of experts, else the
         [`Elicit`][elicito.elicit.Elicit] object.
 
+    Raises
+    ------
+    ValueError
+        The file is not a netCDF file of elicito 0.10 or newer, or the saved
+        results do not fit the priors, the targets, the method or the pool of
+        ``eliobj``. The code of the model, of a callable in a target, of a
+        custom query and of a loss cannot be checked.
+
+    Warns
+    -----
+    UserWarning
+        The seeds, epochs, ``B``, ``num_samples`` or ``kappa`` of ``eliobj``
+        differ from the saved ones. The loaded ``eliobj`` takes the saved
+        values.
+
     Examples
     --------
-    >>> fit = el.load("res/toymodel.pkl")  # doctest: +SKIP
+    >>> fit = el.load("res/toymodel.nc", eliobj)  # doctest: +SKIP
     """
-    storage = _storage.read_storage(file)
-    eliobj = _restore(storage)
-    if "panel" in storage:
-        stored = storage["panel"]
-        fits = stored["fits"]
-        joint = stored["joint"]
-        eliobj.panel = Panel(
-            stored["experts"],
-            stored["pool"],
-            eliobj.parameters,
-            fits=None
-            if fits is None
-            else {name: Fit(_restore(fit)) for name, fit in fits.items()},
-            joint=None if joint is None else Fit(_restore(joint)),
-            tau=stored["tau"],
-            eliobj=eliobj,
+    data, info = _storage.read(file)
+    method = eliobj.trainer["method"]
+    if info["method"] != method:
+        msg = (
+            f"The file holds a fit with the {info['method']} method, but the"
+            f" eliobj uses the {method} method. Build the eliobj with the priors"
+            " of the saved fit."
         )
-        return eliobj.panel
-    if hasattr(eliobj, "results"):
-        return Fit(eliobj)
-    return eliobj
+        raise ValueError(msg)
+    _check_specs(eliobj, info)
+
+    saved = {**info["settings"], "seeds": tuple(info["settings"]["seeds"])}
+    differ = [
+        key
+        for key in saved
+        if _storage.plain(eliobj.settings[key]) != _storage.plain(saved[key])
+    ]
+    if differ:
+        warnings.warn(
+            f"The settings {', '.join(differ)} of the eliobj differ from the saved"
+            " ones. The loaded eliobj takes the saved values.",
+            UserWarning,
+            stacklevel=2,
+        )
+    loaded = type(eliobj)(**{**eliobj._inputs(), **saved})
+    if "panel" in info:
+        return _load_panel(loaded, data, info["panel"])
+    if info["fitted"]:
+        return Fit(_attach(loaded, data))
+    return loaded

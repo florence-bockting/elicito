@@ -7,9 +7,8 @@ from collections.abc import Callable
 from typing import Any
 
 import numpy as np
-import tensorflow as tf
+from scipy.optimize import minimize
 
-from elicito.exceptions import MissingOptionalDependencyError
 from elicito.initializers._search import _SearchStart
 from elicito.optimizers import search
 from elicito.optimizers.search import (
@@ -37,7 +36,7 @@ class WarmStart(_SearchStart):
 
     def search(  # noqa: PLR0913
         self,
-        expert_elicited_statistics: dict[str, tf.Tensor],
+        expert_elicited_statistics: dict[str, Any],
         parameters: list[Parameter],
         trainer: Trainer,
         model: Callable[..., Any],
@@ -62,7 +61,7 @@ class WarmStart(_SearchStart):
 
 
 def warm_start(  # noqa: PLR0913
-    expert_elicited_statistics: dict[str, tf.Tensor],
+    expert_elicited_statistics: dict[str, Any],
     parameters: list[Parameter],
     trainer: Trainer,
     model: Callable[..., Any],
@@ -114,22 +113,12 @@ def warm_start(  # noqa: PLR0913
     seed
         Seed used for the forward simulation.
 
-    Raises
-    ------
-    MissingOptionalDependencyError
-        ``scipy`` is required for the search.
-
     Returns
     -------
     hyperparams :
         One value per hyperparameter, on the unconstrained scale.
 
     """
-    try:
-        from scipy.optimize import minimize
-    except ImportError as exc:
-        raise MissingOptionalDependencyError("warm_start", requirement="scipy") from exc
-
     names = hyper_names(parameters)
     search_trainer = dict(trainer)
     search_trainer["num_samples"] = max(

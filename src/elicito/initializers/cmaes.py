@@ -5,8 +5,6 @@ Initialization with a CMA-ES search
 from collections.abc import Callable
 from typing import Any
 
-import tensorflow as tf
-
 from elicito.initializers._search import _SearchStart
 from elicito.optimizers import cmaes
 from elicito.types import (
@@ -37,7 +35,7 @@ class CmaEs(_SearchStart):
 
     def search(  # noqa: PLR0913
         self,
-        expert_elicited_statistics: dict[str, tf.Tensor],
+        expert_elicited_statistics: dict[str, Any],
         parameters: list[Parameter],
         trainer: Trainer,
         model: Callable[..., Any],

@@ -4,8 +4,6 @@ A Python package for learning prior distributions based on expert knowledge
 
 import importlib.metadata
 
-import tensorflow as tf
-
 from elicito import (
     initializers,
     losses,
@@ -20,20 +18,18 @@ from elicito import (
 )
 from elicito.elicit import Elicit, load
 from elicito.initializers import initializer
-from elicito.parameters import networks
 from elicito.specs import (
     correlation,
     custom,
     expert,
+    flow,
     hyper,
     identity,
-    parameter,
     partial,
+    prior,
     quantiles,
     queries,
 )
-
-tf.get_logger().setLevel("ERROR")
 
 __version__ = importlib.metadata.version("elicito")
 
@@ -42,6 +38,7 @@ __all__ = [
     "correlation",
     "custom",
     "expert",
+    "flow",
     "hyper",
     "identity",
     "initializer",
@@ -49,12 +46,11 @@ __all__ = [
     "load",
     "losses",
     "models",
-    "networks",
     "optimizers",
-    "parameter",
     "parameters",
     "partial",
     "plots",
+    "prior",
     "quantiles",
     "queries",
     "specs",

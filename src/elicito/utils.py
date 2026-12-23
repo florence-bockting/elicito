@@ -3,17 +3,17 @@ Helper functions for the setup of the Elicit object
 """
 
 import logging
+import math
 from typing import Any, Callable, Optional
 
-import tensorflow as tf
-import tensorflow_probability as tfp  # type: ignore
+import jax
+import jax.numpy as jnp
 
 # the names with noqa are re-exported, so that el.utils.<name> stays valid
 from elicito.models import (
     all_finite,  # noqa: F401
     nonfinite_fraction,  # noqa: F401
-    one_forward_simulation,
-    simulate_and_elicit,  # noqa: F401
+    simulate_and_elicit,
 )
 from elicito.parameters.priors import Priors
 from elicito.types import (
@@ -24,7 +24,6 @@ from elicito.types import (
     Trainer,
 )
 
-tfd = tfp.distributions
 logger = logging.getLogger(__name__)
 
 # Seed of the current run. Elicit sets it before a run, and
@@ -92,8 +91,6 @@ def get_expert_data(  # noqa: PLR0913
         oracle = False
 
     if oracle:
-        # set seed
-        tf.random.set_seed(seed)
         # sample from true priors
         prior_model = Priors(
             ground_truth=True,
@@ -105,7 +102,7 @@ def get_expert_data(  # noqa: PLR0913
             seed=seed,
         )
         # compute elicited statistics and target quantities
-        expert_data, expert_prior, *_ = one_forward_simulation(
+        expert_data, expert_prior, *_ = simulate_and_elicit(
             prior_model=prior_model, model=model, targets=targets, seed=seed
         )
         return tuple((expert_data, expert_prior))
@@ -180,7 +177,9 @@ def add_derived(samples: Any, **derived: Callable[[Any], Any]) -> None:
     samples["prior"].dataset = prior_samples
 
 
-def gumbel_softmax_trick(likelihood: Any, upper_thres: float, temp: float = 1.6) -> Any:
+def gumbel_softmax_trick(
+    likelihood: Any, upper_thres: int, *, key: Any, temp: float = 1.6
+) -> Any:
     """
     Apply softmax-gumble trick
 
@@ -207,9 +206,8 @@ def gumbel_softmax_trick(likelihood: Any, upper_thres: float, temp: float = 1.6)
     Parameters
     ----------
     likelihood
-        shape = [B, num_samples, num_obs, 1]
-        likelihood function used in the generative model.
-        Must be a tfp.distributions object.
+        Discrete likelihood of the generative model, a NumPyro distribution.
+        It can have any batch shape, also none for one draw.
 
     upper_thres
         upper threshold at which the distribution of the outcome variable is
@@ -217,6 +215,9 @@ def gumbel_softmax_trick(likelihood: Any, upper_thres: float, temp: float = 1.6)
         simply the "total count" information. Lower-bounded distribution
         (e.g. Poisson) must be truncated to create an artificial
         double-boundedness.
+
+    key
+        JAX PRNG key for the Gumbel noise.
 
     temp
         temperature hyperparameter of softmax function. A temperature going
@@ -228,67 +229,26 @@ def gumbel_softmax_trick(likelihood: Any, upper_thres: float, temp: float = 1.6)
     ypred :
         continuously approximated ypred from the discrete likelihood.
 
-    Raise
-    -----
-    ValueError
-        if rank of ``likelihood`` is not 4. The shape of the likelihood obj
-        must have an extra final dimension, i.e., (B, num_samples, num_obs, 1),
-        for the softmax-gumbel computation. Use for example
-        ``tf.expand_dims(mu,-1)`` for expanding the batch-shape of the
-        likelihood.
-
-        if likelihood is not in tfp.distributions module. The likelihood
-        must be a tfp.distributions object.
-
     """
-    # check rank of likelihood object
-    if len(likelihood.batch_shape) != 4:  # noqa: PLR2004
-        msg = (
-            "The 'likelihood' in the generative model must have "
-            "batch_shape = (B, num_samples, num_obs, 1). "
-            "The additional final axis is required by the softmax-gumbel "
-            "computation. Use for example `tf.expand_dims(mu,-1)` for "
-            "expanding the batch-shape of the likelihood."
-        )
-        raise ValueError(msg)
-
-    # set seed
-    tf.random.set_seed(SEED)
-    # get batch size, num_samples, num_observations
-    B, S, number_obs, _ = likelihood.batch_shape
-    # constant outcome vector (including zero outcome)
-    thres = upper_thres
-    c = tf.range(thres + 1, delta=1, dtype=tf.float32)
-    # broadcast to shape (B, rep, outcome-length)
-    c_brct = tf.broadcast_to(c[None, None, None, :], shape=(B, S, number_obs, len(c)))
-    # compute pmf value
-    pi = likelihood.prob(c_brct)
-    # prevent underflow
-    pi = tf.where(pi < 1.8 * 10 ** (-30), 1.8 * 10 ** (-30), pi)
-    # sample from uniform
-    u = tfd.Uniform(0, 1).sample((B, S, number_obs, len(c)))
-    # generate a gumbel sample from uniform sample
-    g = -tf.math.log(-tf.math.log(u))
-    # softmax gumbel trick
-    w = tf.nn.softmax(
-        tf.math.divide(
-            tf.math.add(tf.math.log(pi), g),
-            temp,
-        )
-    )
-    # reparameterization/linear transformation
-    ypred = tf.reduce_sum(tf.multiply(w, c), axis=-1)
-    return ypred
+    counts = jnp.arange(upper_thres + 1, dtype=jnp.float32)
+    # log-probability of each count, on a new last axis
+    shape = (-1,) + (1,) * len(likelihood.batch_shape)
+    log_prob = jnp.moveaxis(likelihood.log_prob(counts.reshape(shape)), 0, -1)
+    # a floor keeps the logarithm finite for counts far in the tail
+    log_prob = jnp.maximum(log_prob, jnp.log(1.8e-30))
+    gumbel = jax.random.gumbel(key, log_prob.shape)
+    weights = jax.nn.softmax((log_prob + gumbel) / temp, axis=-1)
+    return jnp.sum(weights * counts, axis=-1)
 
 
-def compute_num_weights(num_NN_weights: list[tf.TensorShape]) -> int:
+def compute_num_weights(num_NN_weights: list[Any]) -> int:
     """
-    Compute number of weights of a tf.keras model.
+    Compute the number of weights of a network.
 
     Parameters
     ----------
     num_NN_weights :
-        list of tf.TensorShape objects of each layer in the model.
+        Shapes of the weight arrays of the network.
 
     Returns
     -------
@@ -296,6 +256,5 @@ def compute_num_weights(num_NN_weights: list[tf.TensorShape]) -> int:
         number of weights of the model (incl. biases)
     """
     return sum(
-        int(tf.reduce_prod([d if d is not None else 1 for d in shape]))
-        for shape in num_NN_weights
+        math.prod(d if d is not None else 1 for d in shape) for shape in num_NN_weights
     )

@@ -5,15 +5,13 @@ Specification of target quantities and elicited statistics
 import inspect
 from typing import Any
 
-import tensorflow as tf
-import tensorflow_probability as tfp  # type: ignore
+import jax
+import jax.numpy as jnp
 
 from elicito.types import Target
 
-tfd = tfp.distributions
 
-
-def pearson_correlation(prior_samples: tf.Tensor) -> tf.Tensor:
+def pearson_correlation(prior_samples: jax.Array) -> jax.Array:
     """
     Compute pearson correlation coefficient
 
@@ -29,19 +27,51 @@ def pearson_correlation(prior_samples: tf.Tensor) -> tf.Tensor:
     correlation :
         Pearson correlation coefficient
     """
-    corM = tfp.stats.correlation(prior_samples, sample_axis=1, event_axis=-1)
-    tensor = tf.experimental.numpy.triu(corM, 1)
-    # mask the upper triangle by position, not by value; a correlation
-    # of exactly 0.0 must stay in the result
-    tensor_mask = tf.experimental.numpy.triu(tf.ones_like(corM), 1) != 0.0
+    centered = prior_samples - jnp.mean(prior_samples, axis=1, keepdims=True)
+    cov = jnp.einsum("bsi,bsj->bij", centered, centered)
+    sd = jnp.sqrt(jnp.diagonal(cov, axis1=1, axis2=2))
+    cor = cov / (sd[:, :, None] * sd[:, None, :])
+    # the upper triangle by position, row by row: (0, 1), (0, 2), (1, 2), ...
+    rows, cols = jnp.triu_indices(prior_samples.shape[-1], k=1)
+    return cor[:, rows, cols]
 
-    cor = tf.boolean_mask(tensor, tensor_mask, axis=0)
-    diag_elements = int((tensor.shape[-1] * (tensor.shape[-1] - 1)) / 2)
-    return tf.reshape(cor, (prior_samples.shape[0], diag_elements))
+
+def median_unbiased_quantiles(samples: jax.Array, probs: jax.Array) -> jax.Array:
+    """
+    Compute median-unbiased quantiles over the last axis
+
+    The quantiles of Hyndman and Fan (1996), type 8. They have the least bias
+    for a small number of samples.
+
+    Parameters
+    ----------
+    samples
+        Samples on the last axis.
+
+    probs
+        Probabilities of the quantiles, between 0 and 1.
+
+    Returns
+    -------
+    quantiles :
+        Quantiles on the last axis, one for each probability.
+    """
+    n = samples.shape[-1]
+    ordered = jnp.sort(samples, axis=-1)
+    # position in the ordered samples, counted from 1
+    position = jnp.clip(n * probs + (probs + 1.0) / 3.0, 1.0, n)
+    lower = jnp.floor(position).astype(jnp.int32)
+    weight = position - lower
+    upper = jnp.minimum(lower + 1, n)
+    low = jnp.take(ordered, lower - 1, axis=-1)
+    high = jnp.take(ordered, upper - 1, axis=-1)
+    return low + weight * (high - low)
 
 
 # TODO: Update Custom Target Function
-def use_custom_functions(simulations: dict[str, Any], custom_func: Any) -> Any:
+def use_custom_functions(
+    simulations: dict[str, Any], custom_func: Any, per_draw: bool = False
+) -> Any:
     """
     Prepare user-defined functions
 
@@ -53,6 +83,10 @@ def use_custom_functions(simulations: dict[str, Any], custom_func: Any) -> Any:
     custom_func
         User-defined function
 
+    per_draw
+        Whether the function is written for one draw. Then it runs over the
+        first two axes, the batches and the draws, with `jax.vmap`.
+
     Returns
     -------
     custom_function :
@@ -61,13 +95,15 @@ def use_custom_functions(simulations: dict[str, Any], custom_func: Any) -> Any:
     # the signature, not __code__, so that a wrapper can rename the arguments
     vars_from_func = inspect.signature(custom_func).parameters
     res = {f"{var}": simulations[var] for var in vars_from_func if var in simulations}
+    if per_draw:
+        return jax.vmap(jax.vmap(lambda args: custom_func(**args)))(res)
     return custom_func(**res)
 
 
 def computation_elicited_statistics(
-    target_quantities: dict[str, tf.Tensor],  # shape=[B, num_samples, num_obs]
+    target_quantities: dict[str, jax.Array],  # shape=[B, num_samples, num_obs]
     targets: list[Target],
-) -> dict[str, tf.Tensor]:  # shape=[B, num_stats]
+) -> dict[str, jax.Array]:  # shape=[B, num_stats]
     """
     Compute the elicited statistics
 
@@ -112,7 +148,8 @@ def computation_elicited_statistics(
             elicits_res[targets[i]["name"]] = elicited_statistic
 
         if targets[i]["query"]["name"] == "quantiles":
-            quantiles = targets[i]["query"]["value"]
+            # the query stores percent
+            probs = jnp.asarray(targets[i]["query"]["value"]) / 100.0
 
             # reshape target quantity
             target_tensor = target_quantities[targets[i]["name"]]
@@ -123,12 +160,9 @@ def computation_elicited_statistics(
                 and (target_tensor.shape[1] is not None)
                 and (target_tensor.shape[2] is not None)
             ):
-                quan_reshaped = tf.reshape(
-                    target_tensor,
-                    shape=(
-                        target_tensor.shape[0],
-                        target_tensor.shape[1] * target_tensor.shape[2],
-                    ),
+                quan_reshaped = target_tensor.reshape(
+                    target_tensor.shape[0],
+                    target_tensor.shape[1] * target_tensor.shape[2],
                 )
             elif tensor_rank == 2:  # noqa: PLR2004
                 quan_reshaped = target_tensor
@@ -140,12 +174,8 @@ def computation_elicited_statistics(
                 )
                 raise ValueError(msg)
 
-            # compute quantiles
-            computed_quantiles = tfp.stats.percentile(
-                quan_reshaped, q=quantiles, axis=-1
-            )
-            # bring quantiles to the last dimension
-            elicited_statistic = tf.einsum("ij...->ji...", computed_quantiles)
+            # compute quantiles, on the last axis
+            elicited_statistic = median_unbiased_quantiles(quan_reshaped, probs)
             elicits_res[targets[i]["name"]] = elicited_statistic
 
     # return results
@@ -153,10 +183,10 @@ def computation_elicited_statistics(
 
 
 def computation_target_quantities(
-    model_simulations: dict[str, tf.Tensor],
-    prior_samples: tf.Tensor,  # shape=[B,rep,num_param]
+    model_simulations: dict[str, jax.Array],
+    prior_samples: jax.Array,  # shape=[B,rep,num_param]
     targets: list[Target],
-) -> dict[str, tf.Tensor]:
+) -> dict[str, jax.Array]:
     """
     Compute target quantities from model simulations.
 
@@ -191,7 +221,9 @@ def computation_target_quantities(
             )
         # use custom target method
         elif callable(tar["output"]):
-            target_quantity = use_custom_functions(model_simulations, tar["output"])
+            target_quantity = use_custom_functions(
+                model_simulations, tar["output"], per_draw=tar.get("per_draw", True)
+            )
         # target quantity equal to output of GenerativeModel
         else:
             target_quantity = model_simulations[tar["output"]]

@@ -6,7 +6,7 @@ from collections.abc import Callable
 from enum import Enum
 from typing import Any, TypedDict
 
-import tensorflow as tf
+import jax
 
 
 class Hyper(TypedDict):
@@ -15,8 +15,10 @@ class Hyper(TypedDict):
     """
 
     name: str
-    constraint: Callable[[float], tf.Tensor]
-    unconstrain: Callable[[Any], tf.Tensor]
+    lower: float | None
+    upper: float | None
+    constraint: Callable[[Any], Any]
+    unconstrain: Callable[[Any], Any]
     constraint_name: str
     vtype: Callable[[Any], Any]
     dim: int
@@ -26,13 +28,16 @@ class Hyper(TypedDict):
 class Parameter(dict[str, Any]):
     """Class for specification of a parameter, inheriting from `dict`."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         name: str,
         family: Any,
         hyperparams: dict[str, Hyper] | None,
         constraint_name: str,
         constraint: Callable[[float], float],
+        fixed: dict[str, Any] | None = None,
+        lower: float = float("-inf"),
+        upper: float = float("inf"),
     ):
         super().__init__(
             name=name,
@@ -40,12 +45,18 @@ class Parameter(dict[str, Any]):
             hyperparams=hyperparams,
             constraint_name=constraint_name,
             constraint=constraint,
+            fixed={} if fixed is None else fixed,
+            lower=lower,
+            upper=upper,
         )
         self.name: str = name
         self.family: Any = family
         self.hyperparams: dict[str, Hyper] | None = hyperparams
         self.constraint_name: str = constraint_name
         self.constraint: Callable[[float], float] = constraint
+        self.fixed: dict[str, Any] = self["fixed"]
+        self.lower: float = lower
+        self.upper: float = upper
 
     def __str__(self) -> str:
         """Return a readable summary of the object."""
@@ -65,6 +76,15 @@ class Parameter(dict[str, Any]):
     def __repr__(self) -> str:
         """Return a readable summary of the object."""
         return self.__str__()
+
+
+# a dict subclass is one opaque leaf for JAX; as a node, a module that holds
+# the parameters, such as `Priors`, can be compiled with `eqx.filter_jit`
+jax.tree_util.register_pytree_node(
+    Parameter,
+    lambda p: (tuple(p.values()), tuple(p.keys())),
+    lambda keys, values: Parameter(**dict(zip(keys, values))),
+)
 
 
 class QueriesDict(TypedDict, total=False):
@@ -88,6 +108,7 @@ class Target(dict[str, Any]):
         loss: Callable[..., Any],
         weight: float,
         select: Any = None,
+        per_draw: bool = True,
     ):
         super().__init__(
             name=name,
@@ -96,6 +117,7 @@ class Target(dict[str, Any]):
             loss=loss,
             weight=weight,
             select=select,
+            per_draw=per_draw,
         )
         self.name: str = name
         self.query: QueriesDict = query
@@ -103,6 +125,7 @@ class Target(dict[str, Any]):
         self.loss: Callable[..., Any] = loss
         self.select: Any = select
         self.weight: float = weight
+        self.per_draw: bool = per_draw
 
     def __str__(self) -> str:
         """Return a readable summary of the object."""
@@ -180,13 +203,14 @@ class NFDict(TypedDict):
     """
     Typed dictionary for specification of normalizing flow
 
-    See [`network`][elicito.parameters.networks.NF]
+    See [`flow`][elicito.specs.flow]
 
     """
 
-    inference_network: Callable[[Any], Any]
-    network_specs: dict[str, Any]
-    base_distribution: Callable[[Any], Any]
+    num_layers: int
+    width: int
+    depth: int
+    act_norm: bool
 
 
 class PriorMethods(str, Enum):

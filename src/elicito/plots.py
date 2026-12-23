@@ -7,7 +7,6 @@ import logging
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
-import tensorflow as tf
 
 from elicito.exceptions import MissingOptionalDependencyError
 from elicito.optimizers.cmaes import CMAES
@@ -1108,7 +1107,7 @@ def prior_averaging(  # noqa: PLR0913, PLR0915
 
         # Plot averaged prior (in red)
         grid, pdf, _ = array_stats.kde(
-            tf.reshape(averaged_priors[:, j, :], (B * n_sim))
+            np.reshape(averaged_priors[:, j, :], (B * n_sim))
         )  # type: ignore
 
         if j == n_par - 1:  # last subplot gets legend
@@ -1183,7 +1182,7 @@ def _model_averaging(  # noqa: PLR0913
     sampled_obs = rng.choice(np.arange(n_samples), size=n_sim, replace=True)
 
     # select prior
-    averaged_priors = tf.stack(
+    averaged_priors = np.stack(
         [
             prior_samples[rep, :, :, obs]
             for rep, obs in zip(sampled_component, sampled_obs)
@@ -1206,14 +1205,14 @@ def _check_parallel(eliobj: Any) -> tuple[Any, ...]:
 
 def _quantiles(
     axs: Any,
-    expert: tf.Tensor,
-    training: tf.Tensor,
+    expert: Any,
+    training: Any,
     labels: list[tuple[str]],  # do not remove
 ) -> tuple[Any]:
     return (
         axs.plot(
             expert[0, :],
-            tf.reduce_mean(training, axis=0),
+            np.mean(training, axis=0),
             "o",
             ms=5,
             color="black",
@@ -1223,13 +1222,13 @@ def _quantiles(
 
 
 def _correlation(
-    axs: Any, expert: tf.Tensor, training: tf.Tensor, labels: list[tuple[str]]
+    axs: Any, expert: Any, training: Any, labels: list[tuple[str]]
 ) -> tuple[Any, ...]:
     return (
         axs.plot(0, expert[:, 0], "*", color="red", label=labels[0], zorder=2),
         axs.plot(
             0,
-            tf.reduce_mean(training[:, 0]),
+            np.mean(training[:, 0]),
             "s",
             color="black",
             label=labels[1],
@@ -1238,18 +1237,18 @@ def _correlation(
         ),
         [
             axs.plot(i, expert[:, i], "*", color="red", zorder=2)
-            for i in range(1, training.shape[-1])  # type: ignore
+            for i in range(1, training.shape[-1])
         ],
         [
             axs.plot(
                 i,
-                tf.reduce_mean(training[:, i]),
+                np.mean(training[:, i]),
                 "s",
                 color="black",
                 alpha=0.5,
                 zorder=1,
             )
-            for i in range(1, training.shape[-1])  # type: ignore
+            for i in range(1, training.shape[-1])
         ],
     )
 
@@ -1267,11 +1266,11 @@ def _prep_subplots(
 
     if bounderies:
         # get lower and upper boundary of initialization distr. (x-axis)
-        low = tf.subtract(
+        low = np.subtract(
             eliobj.initializer["distribution"]["mean"],
             eliobj.initializer["distribution"]["radius"],
         )
-        high = tf.add(
+        high = np.add(
             eliobj.initializer["distribution"]["mean"],
             eliobj.initializer["distribution"]["radius"],
         )
@@ -1298,7 +1297,7 @@ def _prep_subplots(
 
 def _convergence_plot(  # noqa: PLR0913
     subfigs: Any,
-    elicits: tf.Tensor,
+    elicits: Any,
     span: int,
     label: str,
     parallel: bool,
@@ -1311,16 +1310,16 @@ def _convergence_plot(  # noqa: PLR0913
     axes = axes.ravel()
 
     # Iterate over hyperparameters and axes
-    for ax, n_hyp in zip(axes, range(elicits.shape[-1])):  # type: ignore
+    for ax, n_hyp in zip(axes, range(elicits.shape[-1])):
         if parallel:
             for i in success:
                 # Compute mean of last span values (not used for plotting here)
-                avg_hyp = tf.reduce_mean(elicits[i, -span:, n_hyp])
+                avg_hyp = np.mean(elicits[i, -span:, n_hyp])
                 # Plot convergence
                 ax.plot(elicits[i, :, n_hyp], color="black", lw=2, alpha=0.5)
         else:
-            avg_hyp = tf.reduce_mean(elicits[0, -span:, n_hyp])
-            ax.axhline(avg_hyp.numpy(), color="darkgrey", linestyle="dotted")
+            avg_hyp = np.mean(elicits[0, -span:, n_hyp])
+            ax.axhline(float(avg_hyp), color="darkgrey", linestyle="dotted")
             ax.plot(elicits[0, :, n_hyp], color="black", lw=2)
 
         # Formatting

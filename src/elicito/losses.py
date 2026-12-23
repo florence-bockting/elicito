@@ -2,17 +2,15 @@
 Built-in loss functions
 """
 
-from typing import Any, Optional, Union
+from typing import Any, Optional
 
-import tensorflow as tf
-import tensorflow_probability as tfp  # type: ignore
+import jax
+import jax.numpy as jnp
 
 from elicito.types import Target
 
-tfd = tfp.distributions
 
-
-def preprocess(elicited_statistics: dict[str, tf.Tensor]) -> dict[str, tf.Tensor]:
+def preprocess(elicited_statistics: dict[str, jax.Array]) -> dict[str, jax.Array]:
     """
     Preprocess elicited statistics
 
@@ -44,7 +42,7 @@ def preprocess(elicited_statistics: dict[str, tf.Tensor]) -> dict[str, tf.Tensor
 
         if len(tensor_elicit.shape) == 1:
             # add a last axis for loss computation
-            preprocessed_elicits[name] = tf.expand_dims(tensor_elicit, axis=-1)
+            preprocessed_elicits[name] = jnp.expand_dims(tensor_elicit, axis=-1)
         else:
             preprocessed_elicits[name] = tensor_elicit
 
@@ -52,8 +50,8 @@ def preprocess(elicited_statistics: dict[str, tf.Tensor]) -> dict[str, tf.Tensor
 
 
 def indiv_loss(
-    elicit_expert: dict[str, tf.Tensor],  # tensor shape: [1,num_stats]
-    elicit_training: dict[str, tf.Tensor],  # tensor shape: [B,num_stats]
+    elicit_expert: dict[str, jax.Array],  # tensor shape: [1,num_stats]
+    elicit_training: dict[str, jax.Array],  # tensor shape: [B,num_stats]
     targets: list[Target],
 ) -> list[float]:
     """
@@ -83,7 +81,7 @@ def indiv_loss(
         name = tar["name"]
         loss_function = tar["loss"]
         # broadcast expert loss to training data-shape
-        elicit_expert_brdcst = tf.broadcast_to(
+        elicit_expert_brdcst = jnp.broadcast_to(
             elicit_expert[name],
             shape=(elicit_training[name].shape[0], elicit_expert[name].shape[1]),
         )
@@ -95,14 +93,14 @@ def indiv_loss(
 
 
 def total_loss(
-    elicit_training: dict[str, tf.Tensor],  # tensor shape: [B,num_stats]
-    elicit_expert: dict[str, tf.Tensor],  # tensor shape: [1,num_stats]
+    elicit_training: dict[str, jax.Array],  # tensor shape: [B,num_stats]
+    elicit_expert: dict[str, jax.Array],  # tensor shape: [1,num_stats]
     targets: list[Target],
 ) -> tuple[
-    tf.Tensor,
+    jax.Array,
     list[float],
-    dict[str, tf.Tensor],
-    dict[str, tf.Tensor],
+    dict[str, jax.Array],
+    dict[str, jax.Array],
 ]:  # shape: [B,num_stats]
     """
     Compute weighted average
@@ -144,17 +142,17 @@ def total_loss(
     # compute individual losses for each loss component
     individual_losses = indiv_loss(elicit_expert_prep, elicit_training_prep, targets)
     # compute weighted average across individual losses to get the final loss
-    loss: tf.Tensor = tf.zeros((1,))
+    loss = jnp.zeros((1,))
     for i in range(len(targets)):
-        loss += tf.multiply(individual_losses[i], targets[i]["weight"])
+        loss += individual_losses[i] * targets[i]["weight"]
 
     return (loss, individual_losses, elicit_expert_prep, elicit_training_prep)
 
 
 def spread_penalty(
-    prior_samples: tf.Tensor,  # shape=[B, num_samples, num_params]
+    prior_samples: jax.Array,  # shape=[B, num_samples, num_params]
     eps: float = 1e-8,
-) -> tf.Tensor:  # shape=[]
+) -> jax.Array:  # shape=[]
     """
     Penalize priors that collapse to a point mass
 
@@ -178,16 +176,16 @@ def spread_penalty(
         Negative mean log standard deviation across all model parameters.
 
     """
-    sd = tf.math.reduce_std(prior_samples, axis=1)
-    return -tf.reduce_mean(tf.math.log(sd + eps))
+    sd = jnp.std(prior_samples, axis=1)
+    return -jnp.mean(jnp.log(sd + eps))
 
 
 def L2(
-    loss_component_expert: tf.Tensor,  # shape=[B, num_stats]
-    loss_component_training: tf.Tensor,  # shape=[B, num_stats]
-    axis: Optional[int] = None,
-    ord: Union[str, int] = "euclidean",
-) -> tf.Tensor:  # shape=[]
+    loss_component_expert: jax.Array,  # shape=[B, num_stats]
+    loss_component_training: jax.Array,  # shape=[B, num_stats]
+    axis: int = -1,
+    ord: Optional[int] = None,
+) -> jax.Array:  # shape=[]
     """
     Compute norm of a difference
 
@@ -203,15 +201,16 @@ def L2(
         Preprocessed model-simulated data
 
     axis
-        Axis along which to compute the norm of the difference.
+        Axis along which to compute the norm of the difference. The default
+        computes one norm for each row; the result is the mean of these norms.
 
     ord
-        Order of the norm. Supports 'euclidean' and other norms
-        supported by tf.norm. Default is 'euclidean'.
+        Order of the norm, as in `jnp.linalg.norm`. The default is the
+        Euclidean norm.
     """
-    difference = tf.subtract(loss_component_expert, loss_component_training)
-    norm_values = tf.norm(difference, ord=ord, axis=axis)
-    return tf.reduce_mean(norm_values)
+    difference = loss_component_expert - loss_component_training
+    norm_values = jnp.linalg.norm(difference, ord=ord, axis=axis)
+    return jnp.mean(norm_values)
 
 
 class MMD2:
@@ -251,17 +250,15 @@ class MMD2:
         # ensure that all additionally, required arguments are provided for
         # the respective kernel
         if (kernel == "gaussian") and ("sigma" not in list(kwargs.keys())):
-            msg1: tuple[str, str] = (
-                "You need to pass a 'sigma' argument when using a gaussian",
-                "kernel in the MMD loss",
+            msg1 = (
+                "You need to pass a 'sigma' argument when using a gaussian "
+                "kernel in the MMD loss."
             )
             raise ValueError(msg1)
 
         # ensure correct kernel specification
         if kernel not in ["energy", "gaussian"]:
-            msg2: tuple[str] = (
-                "'kernel' must be either 'energy' or 'gaussian' kernel.",
-            )
+            msg2 = "'kernel' must be either 'energy' or 'gaussian' kernel."
             raise ValueError(msg2)
 
         if kernel == "gaussian":
@@ -270,9 +267,9 @@ class MMD2:
 
     def __call__(
         self,
-        x: tf.Tensor,  # shape: [B, num_stats]
-        y: tf.Tensor,  # shape: [B, num_stats]
-    ) -> tf.Tensor:  # shape: []
+        x: jax.Array,  # shape: [B, num_stats]
+        y: jax.Array,  # shape: [B, num_stats]
+    ) -> jax.Array:  # shape: []
         """
         Compute the biased, squared maximum mean discrepancy of two samples
 
@@ -295,14 +292,14 @@ class MMD2:
 
         """
         # treat samples as column vectors
-        x = tf.expand_dims(x, -1)
-        y = tf.expand_dims(y, -1)
+        x = jnp.expand_dims(x, -1)
+        y = jnp.expand_dims(y, -1)
 
         # Step 1
         # compute dot product between samples
-        xx = tf.matmul(x, x, transpose_b=True)
-        xy = tf.matmul(x, y, transpose_b=True)
-        yy = tf.matmul(y, y, transpose_b=True)
+        xx = x @ jnp.swapaxes(x, -1, -2)
+        xy = x @ jnp.swapaxes(y, -1, -2)
+        yy = y @ jnp.swapaxes(y, -1, -2)
 
         # compute squared difference
         u_xx = self.diag(xx)[:, :, None] - 2 * xx + self.diag(xx)[:, None, :]
@@ -316,17 +313,17 @@ class MMD2:
 
         # Step 2
         # compute biased, squared MMD
-        MMD2 = tf.reduce_mean(XX, (1, 2))
-        MMD2 -= 2 * tf.reduce_mean(XY, (1, 2))
-        MMD2 += tf.reduce_mean(YY, (1, 2))
+        MMD2 = jnp.mean(XX, (1, 2))
+        MMD2 -= 2 * jnp.mean(XY, (1, 2))
+        MMD2 += jnp.mean(YY, (1, 2))
 
-        MMD2_mean = tf.reduce_mean(MMD2)
+        MMD2_mean = jnp.mean(MMD2)
 
         return MMD2_mean
 
     def clip(
         self,
-        u: tf.Tensor,  # shape: [B, num_stats, num_stats]
+        u: jax.Array,  # shape: [B, num_stats, num_stats]
     ) -> Any:  # shape: [B, num_stats, num_stats]
         """
         Upper and lower clipping of value `u` to improve numerical stability
@@ -342,12 +339,12 @@ class MMD2:
             clipped u value with ``min = 1e-8`` and ``max = 1e10``.
 
         """
-        u_clipped = tf.clip_by_value(u, clip_value_min=1e-8, clip_value_max=int(1e10))
+        u_clipped = jnp.clip(u, 1e-8, 1e10)
         return u_clipped
 
     def diag(
         self,
-        xx: tf.Tensor,  # shape: [B, num_stats, num_stats]
+        xx: jax.Array,  # shape: [B, num_stats, num_stats]
     ) -> Any:  # shape: [B, num_stats]
         """
         Get diagonal elements of a matrix
@@ -366,12 +363,12 @@ class MMD2:
             diagonale elements of matrices per batch.
 
         """
-        diag = tf.experimental.numpy.diagonal(xx, axis1=1, axis2=2)
+        diag = jnp.diagonal(xx, axis1=1, axis2=2)
         return diag
 
     def kernel(
         self,
-        u: tf.Tensor,
+        u: jax.Array,
         kernel: str,  # shape: [B, num_stats, num_stats]
     ) -> Any:  # shape: [B, num_stats, num_stats]
         """
@@ -393,7 +390,7 @@ class MMD2:
         """
         if kernel == "energy":
             # clipping for numerical stability reasons
-            d = -tf.math.sqrt(self.clip(u))
+            d = -jnp.sqrt(self.clip(u))
         if kernel == "gaussian":
-            d = tf.exp(-0.5 * tf.divide(u, self.sigma))
+            d = jnp.exp(-u / (2.0 * self.sigma**2))
         return d

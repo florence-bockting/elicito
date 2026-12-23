@@ -8,9 +8,10 @@ from collections.abc import Callable
 from numbers import Integral
 from typing import Any
 
-import tensorflow as tf
+import optax
 
 from elicito.optimizers.cmaes import CMAES
+from elicito.specs import _name_priors
 from elicito.types import Parameter, Target, Trainer
 
 AUTO = "auto"
@@ -20,10 +21,13 @@ COMPLETE = "complete"
 
 
 def model(
-    model: Any, parameters: list[Parameter] | None
+    model: Any, parameters: dict[str, Parameter] | None
 ) -> tuple[Callable[..., Any], list[Parameter]]:
     """
     Translate a PyMC model, and read its priors if parameters is None
+
+    The dict of priors becomes the list of named parameters that the
+    internals use, in the order of the dict.
     """
     # a user with a PyMC model has imported pymc
     pm = sys.modules.get("pymc")
@@ -31,12 +35,17 @@ def model(
         from elicito.adapter import pymc as adapter_pymc
 
         if parameters is None:
-            parameters = adapter_pymc.parameters(model)
-        return adapter_pymc.model(model)(), parameters
+            return adapter_pymc.model(model)(), _name_priors(
+                adapter_pymc.parameters(model)
+            )
+        return adapter_pymc.model(model)(), _name_priors(parameters)
     if parameters is None:
-        msg = "A callable model needs parameters=[el.parameter(...), ...]."
+        msg = (
+            "A callable model needs parameters, a dict such as "
+            "{'beta0': el.prior(dist.Normal, loc='mu0', scale='sigma0')}."
+        )
         raise ValueError(msg)
-    return model, parameters
+    return model, _name_priors(parameters)
 
 
 def select(target: Target, model: Any) -> Any:
@@ -108,17 +117,15 @@ def optimizer(
             UserWarning,
             stacklevel=4,
         )
-    if isinstance(optimizer, tf.keras.optimizers.Optimizer):
-        return dict(optimizer=type(optimizer), **optimizer.get_config())
+    if isinstance(optimizer, optax.GradientTransformation):
+        return dict(optimizer=optimizer)
     if optimizer == CMAES:
         return dict(optimizer=CMAES, **(cmaes or {}))
     if optimizer == ADAM:
-        return dict(
-            optimizer=tf.keras.optimizers.Adam, learning_rate=ADAM_LEARNING_RATE
-        )
+        return dict(optimizer=optax.adam(ADAM_LEARNING_RATE))
     msg = (
-        f"optimizer must be '{AUTO}', '{CMAES}', '{ADAM}' or a tf.keras "
-        f"optimizer. Got {optimizer=}."
+        f"optimizer must be '{AUTO}', '{CMAES}', '{ADAM}' or an optax "
+        f"optimizer, such as optax.adam(0.01). Got {optimizer=}."
     )
     raise ValueError(msg)
 

@@ -1,14 +1,10 @@
 """Error messages must be strings, not tuples."""
 
+import jax.numpy as jnp
 import pytest
-import tensorflow as tf
-import tensorflow_probability as tfp
 
 from elicito.initializers.sampling import uniform_samples
 from elicito.targets import computation_elicited_statistics
-from elicito.utils import gumbel_softmax_trick
-
-tfd = tfp.distributions
 
 
 @pytest.mark.parametrize("mean,radius", [([0.0], 1.0), (0.0, [1.0])])
@@ -43,12 +39,5 @@ def test_uniform_samples_hyppar_not_list():
 def test_elicited_statistics_rank():
     targets = [{"name": "y", "query": {"name": "quantiles", "value": [50]}}]
     with pytest.raises(ValueError) as excinfo:
-        computation_elicited_statistics({"y": tf.zeros((2, 3, 4, 5))}, targets)
-    assert not str(excinfo.value).startswith("(")
-
-
-def test_gumbel_softmax_trick_rank():
-    likelihood = tfd.Normal(tf.zeros((2, 3)), 1.0)
-    with pytest.raises(ValueError) as excinfo:
-        gumbel_softmax_trick(likelihood, upper_thres=10.0)
+        computation_elicited_statistics({"y": jnp.zeros((2, 3, 4, 5))}, targets)
     assert not str(excinfo.value).startswith("(")
