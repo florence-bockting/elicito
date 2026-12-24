@@ -160,8 +160,7 @@ fit = eliobj.fit(el.expert.simulator(ground_truth=ground_truth, num_samples=10_0
 
 # %% [markdown]
 # `hyperparameters(replication=r)` returns the learned values of one
-# replication, by name. The true values are
-# `mu0=5, sigma0=1, mu1=2, sigma1=1, sigma2=7`.
+# replication, by name.
 
 # %%
 for r in range(5):
