@@ -197,7 +197,7 @@ eliobj
 # %% [markdown]
 # Notice that the summary lists five hyperparameters and four targets.
 #
-# Then, we start the training. It takes about 30 seconds.
+# Then, we start the training. It takes less than a minute.
 
 # %%
 fit = eliobj.fit(expert)
