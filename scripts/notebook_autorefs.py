@@ -27,4 +27,6 @@ def on_page_content(html: str, page: Page, **kwargs: Any) -> str:
         parts[i] = LINK_RE.sub(
             r'<autoref identifier="\g<identifier>">\g<title></autoref>', parts[i]
         )
+    # drop the tag names, which are not page content
+    del parts[2::3]
     return "".join(parts)
