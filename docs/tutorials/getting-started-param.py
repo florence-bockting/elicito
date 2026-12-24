@@ -163,17 +163,17 @@ targets = [
 # ## Step 4: Get the expert data
 #
 # For this tutorial, we simulate the expert.
-# We choose a true prior, and `elicito` computes the quantiles that an expert
-# with this prior would state.
+# We choose a prior for this expert, and `elicito` computes the quantiles that
+# the expert would state. We use this prior only to create the expert data.
 
 # %%
-true_prior = {
+expert_prior = {
     "beta0": dist.Normal(loc=5.0, scale=1.0),
     "beta1": dist.Normal(loc=2.0, scale=1.0),
     "sigma": dist.HalfNormal(scale=7.0),
 }
 
-expert = el.expert.simulator(ground_truth=true_prior, num_samples=10_000)
+expert = el.expert.simulator(ground_truth=expert_prior, num_samples=10_000)
 
 # %% [markdown]
 # The last section shows how to use the data of a real expert.
@@ -233,6 +233,8 @@ fit.plot.hyperparameter(cols=3, figsize=(8, 4.5));
 # %% [markdown]
 # Notice that the lines of the four replications end close together, so the
 # result does not depend much on the seed. The lines of `sigma0` differ most.
+# Replications can also end at different values, if several priors reproduce the
+# expert data equally well.
 #
 # ### Does the prior reproduce the expert data?
 #
@@ -259,12 +261,14 @@ fit.plot.prior_marginals(cols=3, figsize=(8, 2.4));
 
 # %% [markdown]
 # Each line is the prior of one replication.
-# Notice that `beta0` is centered near 5 and `beta1` near 2, as in the true prior.
+# Notice that the four priors are similar, but not equal. All of them reproduce
+# the expert data.
 #
-# The learned `sigma0` is about 1.7, but the true value is 1. The expert data are
-# still reproduced, so these data do not determine `sigma0` well.
-# With a real expert, we do not know the true prior.
-# We then rely on the comparison with the expert data.
+# This is expected. Different hyperparameters can lead to the same expert
+# quantiles, so the expert data often do not identify one single prior.
+# For this reason, we do not compare the learned hyperparameters with the values
+# of the simulated expert. A difference does not mean that the training failed.
+# The check that counts is the comparison with the expert data.
 #
 # Last, we look at $R^2$ under the learned prior.
 
@@ -272,9 +276,6 @@ fit.plot.prior_marginals(cols=3, figsize=(8, 2.4));
 fit.plot.priorpredictive(target="R2");
 
 # %% [markdown]
-# Notice the two peaks. Under this prior, the predictor often explains almost
-# nothing, and sometimes almost everything.
-#
 # ## Use the data of a real expert
 #
 # A real expert gives numbers. We write them in a dictionary, with one entry
