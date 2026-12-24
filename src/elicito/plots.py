@@ -882,6 +882,7 @@ def marginals(
 
     elicits_means = eliobj.results.history_stats.prior_marginal["mean"].values
     elicits_std = eliobj.results.history_stats.prior_marginal["std"].values
+    names = [param["name"] for param in eliobj.parameters]
 
     fig = plt.figure(**kwargs)
     subfigs = cast("np.ndarray[Any, Any]", fig.subfigures(2, 1, wspace=0.07))
@@ -890,6 +891,7 @@ def marginals(
         elicits_means,
         span=span,
         label="mean",
+        names=names,
         parallel=parallel,
         rows=rows,
         cols=cols,
@@ -901,6 +903,7 @@ def marginals(
         elicits_std,
         span=span,
         label="sd",
+        names=names,
         parallel=parallel,
         rows=rows,
         cols=cols,
@@ -1301,6 +1304,7 @@ def _convergence_plot(  # noqa: PLR0913
     elicits: Any,
     span: int,
     label: str,
+    names: list[str],
     parallel: bool,
     rows: int,
     cols: int,
@@ -1324,7 +1328,7 @@ def _convergence_plot(  # noqa: PLR0913
             ax.plot(elicits[0, :, n_hyp], color="black", lw=2)
 
         # Formatting
-        ax.set_title(rf"{label}($\theta_{n_hyp}$)", fontsize="small")
+        ax.set_title(f"{label}({names[n_hyp]})", fontsize="small")
         ax.set_xlabel("epochs", fontsize="small")
         ax.tick_params(axis="y", labelsize="x-small")
         ax.tick_params(axis="x", labelsize="x-small")
