@@ -1,4 +1,5 @@
 Method: parametric_prior (600 epochs)
+Time: 2 min 5 s
 Shown: replication [0, 1] (all)
 
 Hyperparameters:
