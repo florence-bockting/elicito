@@ -366,3 +366,5 @@ def test_the_marginals_plot_draws_one_replication_of_a_deep_prior():
     _, subfigs = el.plots.marginals(eliobj, span=2)
 
     assert len(subfigs) == 2
+    titles = [[ax.get_title() for ax in subfig.axes] for subfig in subfigs]
+    assert titles == [["mean(beta0)", "mean(sigma)"], ["sd(beta0)", "sd(sigma)"]]
