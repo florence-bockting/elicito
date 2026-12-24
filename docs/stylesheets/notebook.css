@@ -1,0 +1,9 @@
+/* Give the code blocks of the notebooks more width */
+.md-grid {
+  max-width: 66rem;
+}
+
+.jupyter-wrapper .jp-InputPrompt,
+.jupyter-wrapper .jp-OutputPrompt {
+  display: none !important;
+}
