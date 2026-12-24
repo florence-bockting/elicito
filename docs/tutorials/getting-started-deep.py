@@ -15,42 +15,47 @@
 # %% [markdown]
 # # Getting started with a non-parametric joint prior
 #
-# In this tutorial, we learn a **non-parametric joint prior** for a linear regression from expert knowledge.
-# The expert does not state the prior.
-# The expert states what they expect to observe.
-# `elicito` finds the prior that reproduces these expectations.
+# In this tutorial, we learn a **joint prior** for a linear regression from
+# expert data. The expert expects that two model parameters are correlated.
+# We do not choose a prior family. A **normalizing flow**, a neural network,
+# learns the joint distribution of all model parameters.
 #
-# A parametric prior gives each model parameter a prior family.
-# A non-parametric joint prior has no prior family.
-# A normalizing flow learns the joint distribution of all model parameters.
+# At the end, we have this prior:
+#
+# ![Learned joint prior of the three model parameters](../../graphics/getting-started-deep-goal.png)
+#
+# The diagonal shows the prior of each parameter.
+# The other panels show pairs of parameters.
+# The tilted cloud of `beta0` and `beta1` is their correlation.
 #
 # We go through six steps:
 #
-# 1. Write the generative model.
-# 2. Declare the model parameters without a prior family.
-# 3. Define the target quantities that we ask the expert about.
-# 4. Set up the normalizing flow.
-# 5. Learn the weights of the flow with gradient descent.
-# 6. Check the result with the diagnostic plots.
-
-# %% [markdown]
-# ## Imports
+# 1. Write the model.
+# 2. Declare the parameters.
+# 3. Choose the questions for the expert.
+# 4. Get the expert data.
+# 5. Learn the prior.
+# 6. Check the result.
+#
+# Before you start, read
+# [Getting started with parametric priors][getting-started-with-parametric-priors].
+# It explains the model, the targets and the check of a fit in more detail.
+# This tutorial runs in a few minutes on a laptop, without a GPU.
+#
+# First, we import the packages.
 
 # %%
-from functools import partial
 from typing import Any
 
+import jax
 import jax.numpy as jnp
-import numpy as np
 import numpyro.distributions as dist
 import optax
 
 import elicito as el
 
 # %% [markdown]
-# ## The model
-#
-# ### Probabilistic model
+# ## Step 1: Write the model
 #
 # We use a linear regression with one predictor $X$. The prior $p_\lambda$
 # is a joint distribution of the three model parameters:
@@ -63,111 +68,30 @@ import elicito as el
 # \end{align*}
 # $$
 #
-# ### Design matrix
+# `elicito` learns $\lambda$, the weights of the flow.
 #
-# The predictor takes the values $0, 1, \dots, N-1$. We divide it by its
-# standard deviation. We then ask the expert about the outcome at three
-# values of the predictor: its 25th ($X_0$), 50th ($X_1$) and 75th ($X_2$)
-# percentile.
-
+# The model is the same function as in the first tutorial. It simulates the
+# outcome at three values of the predictor: $X_0$, $X_1$ and $X_2$.
 
 # %%
-def X_design(N: int, quantiles: list[float]) -> Any:
-    """
-    Compute the design matrix
-
-    Parameters
-    ----------
-    N
-        number of observations
-
-    quantiles
-        percentiles of the scaled predictor, from 0 to 100
-
-    Returns
-    -------
-    :
-        design matrix with one row per percentile
-    """
-    X = np.arange(N, dtype=np.float32)
-    X_scaled = X / X.std()
-    X_sel = np.percentile(X_scaled, quantiles)
-    design = np.stack([np.ones(X_sel.shape), X_sel], -1)
-    return jnp.asarray(design, dtype=jnp.float32)
+X = jnp.array([0.84, 1.68, 2.51])
 
 
-X_design(N=30, quantiles=[25, 50, 75])
+def model(beta0: Any, beta1: Any, sigma: Any, *, key: Any) -> dict[str, Any]:
+    """Simulate the outcome for one draw of the parameters"""
+    epred = beta0 + beta1 * X
+    ypred = dist.Normal(epred, sigma).sample(key)
+    return dict(y_X0=ypred[0], y_X1=ypred[1], y_X2=ypred[2], ypred=ypred, epred=epred)
+
+
+model(beta0=5.0, beta1=2.0, sigma=7.0, key=jax.random.key(0))
 
 # %% [markdown]
-# ### Generative model
+# ## Step 2: Declare the parameters
 #
-# The generative model is a class with a `__call__` method. It receives one
-# draw of the parameters, by name, and a JAX random `key`. It returns a
-# dictionary with every quantity that a target can use.
-# Bind every other argument, such as the design matrix, with
-# `functools.partial`.
-#
-# `elicito` runs the model for every draw with `jax.vmap`. Write the model
-# for one draw: each parameter is a scalar.
-
-
-# %%
-class ToyModel:
-    """
-    Generative model of the linear regression
-    """
-
-    def __call__(
-        self, beta0: Any, beta1: Any, sigma: Any, design_matrix: Any, *, key: Any
-    ) -> dict[str, Any]:
-        """
-        Compute the target quantities from the generative model
-
-        Parameters
-        ----------
-        beta0, beta1, sigma
-            one draw of the model parameters
-
-        design_matrix
-            design matrix
-
-        key
-            JAX random key of this draw
-
-        Returns
-        -------
-        :
-            dictionary with the target quantities
-        """
-        # linear predictor
-        epred = design_matrix @ jnp.stack([beta0, beta1])
-
-        # prior predictive distribution
-        ypred = dist.Normal(epred, sigma).sample(key)
-
-        # outcome at the three selected predictor values
-        y_X0, y_X1, y_X2 = ypred[0], ypred[1], ypred[2]
-
-        return dict(y_X0=y_X0, y_X1=y_X1, y_X2=y_X2, ypred=ypred, epred=epred)
-
-
-# %%
-model = partial(ToyModel(), design_matrix=X_design(N=30, quantiles=[25, 50, 75]))
-
-# %% [markdown]
-# ## Model parameters
-#
-# Each model parameter gets a name, but no prior family. The values that
-# `elicito` learns are the weights $\lambda$ of the normalizing flow.
-#
-# | parameter | constraint |
-# | :-- | :-- |
-# | intercept $\beta_0$ | none |
-# | slope $\beta_1$ | none |
-# | noise $\sigma$ | $\sigma > 0$ |
-#
-# `el.prior()` without a family declares a parameter of the joint prior.
-# `lower=0.0` constrains $\sigma$ to positive values.
+# Next, we name each parameter. `el.prior()` without a family declares a
+# parameter of the joint prior. The noise $\sigma$ must be positive, so we set
+# a lower bound.
 
 # %%
 parameters = {
@@ -176,36 +100,25 @@ parameters = {
     "sigma": el.prior(lower=0.0),
 }
 
-
 # %% [markdown]
-# ## Target quantities and elicitation techniques
+# ## Step 3: Choose the questions for the expert
 #
-# A **target quantity** is a quantity that the expert can judge. The
-# **elicitation technique** is the question that we ask the expert about it.
+# We ask for the same target quantities as in the first tutorial, and add a
+# question about the correlations:
 #
-# | target quantity | elicitation technique | discrepancy measure | weight |
-# | :-- | :-- | :-- | --: |
-# | $y \mid X_0$, $y \mid X_1$, $y \mid X_2$ | quantiles $Q_p$, $p = 5, 25, 50, 75, 95$ | MMD² with energy kernel | 1.0 |
-# | $R^2$ | quantiles $Q_p$, $p = 5, 25, 50, 75, 95$ | MMD² with energy kernel | 10.0 |
-# | model parameters | correlation | L2 loss | 0.1 |
-#
-# The model does not return $R^2$. The function `custom_r2` computes it from
-# the model output of one draw. `elicito` matches its arguments to the keys
-# of the model output by name.
-#
-# The expert assumes that the model parameters are independent. The
-# correlation target therefore pulls each correlation to zero.
+# | target quantity | question to the expert |
+# | :-- | :-- |
+# | outcome at $X_0$, $X_1$ and $X_2$ | 5%, 25%, 50%, 75% and 95% quantiles |
+# | $R^2$, the share of variance that the predictor explains | 5%, 25%, 50%, 75% and 95% quantiles |
+# | model parameters | correlation of each pair |
 
 
 # %%
-def custom_r2(ypred: Any, epred: Any) -> Any:
-    """Compute the coefficient of determination"""
+def r_squared(ypred: Any, epred: Any) -> Any:
+    """Compute the share of variance that the predictor explains"""
     var_epred = jnp.var(epred)
-    # variance of the difference between ypred and epred
-    var_diff = jnp.var(ypred - epred)
-    var_total = var_epred + var_diff
-    # variance of the linear predictor divided by the total variance
-    return var_epred / var_total
+    var_noise = jnp.var(ypred - epred)
+    return var_epred / (var_epred + var_noise)
 
 
 PROBS = (0.05, 0.25, 0.50, 0.75, 0.95)
@@ -214,51 +127,53 @@ targets = [
     el.quantiles("y_X0", probs=PROBS),
     el.quantiles("y_X1", probs=PROBS),
     el.quantiles("y_X2", probs=PROBS),
-    el.quantiles("R2", output=custom_r2, probs=PROBS, weight=10.0),
+    el.quantiles("R2", output=r_squared, probs=PROBS, weight=10.0),
     el.correlation("cor", weight=0.1),
 ]
 
 # %% [markdown]
-# ## Expert elicitation
+# The weights balance the targets. Without them, the correlations would dominate
+# the total loss at the start of the training, and $R^2$ would count little.
 #
-# We do not ask a real expert. We define a ground truth, the **oracle**, and
-# simulate the answers that the oracle gives. We use the ground truth only to
-# create these answers. Different priors can lead to the same answers, so we
-# later check whether the learned prior reproduces the answers.
+# ## Step 4: Get the expert data
+#
+# For this tutorial, we simulate the expert. The expert expects a correlation
+# of -0.5 between `beta0` and `beta1`: a higher intercept goes with a smaller
+# slope. A multivariate normal distribution describes this expectation.
+# We use it only to create the expert data.
 
 # %%
-ground_truth = {
-    "beta0": dist.Normal(loc=5.0, scale=1.0),
-    "beta1": dist.Normal(loc=2.0, scale=1.0),
+expert_prior = {
+    # the joint distribution of beta0 and beta1
+    "betas": dist.MultivariateNormal(
+        loc=jnp.array([5.0, 2.0]),
+        covariance_matrix=jnp.array([[1.0, -0.5], [-0.5, 1.0]]),
+    ),
     "sigma": dist.HalfNormal(scale=7.0),
 }
 
-expert = el.expert.simulator(ground_truth=ground_truth, num_samples=10_000)
+expert = el.expert.simulator(ground_truth=expert_prior, num_samples=10_000)
 
 # %% [markdown]
-# ## Normalizing flow
+# For the data of a real expert, see
+# [Use the data of a real expert][use-the-data-of-a-real-expert].
 #
-# The normalizing flow transforms samples from a standard normal base
-# distribution into samples from the joint prior. It has one output for each
-# model parameter. [`el.flow`][elicito.specs.flow] sets its size: three
-# coupling layers, each with two dense layers of 128 units.
+# ## Step 5: Learn the prior
+#
+# First, we set the size of the flow: three coupling layers, each with two
+# dense layers of 64 units.
 
 # %%
-network = el.flow(num_layers=3, width=128, depth=2)
+network = el.flow(num_layers=3, width=64, depth=2)
 
 # %% [markdown]
-# ## Training
+# Then, we put everything together.
 #
-# We learn the weights of the flow with the **Adam** gradient descent.
-#
-# - `network` makes the prior a deep prior: `elicito` learns a normalizing flow.
-# - The default Adam learning rate is 0.1. The flow needs a smaller one, so
-#   give an [optax](https://optax.readthedocs.io) optimizer. Gradient
-#   clipping keeps one large step from breaking the flow.
-# - `initializer=None`: the flow starts from its own random weights.
-#
-# > **Note:** CMA-ES does not support a deep prior. The flow has too many
-# > weights for a search without a gradient.
+# - `network` tells `elicito` to learn a joint prior.
+# - `optimizer` is an [optax](https://optax.readthedocs.io) optimizer. A flow has
+#   many weights, so we use gradient descent with a small learning rate.
+#   The clipping limits the size of each step.
+# - `epochs` is the number of gradient steps.
 
 # %%
 eliobj = el.Elicit(
@@ -270,72 +185,83 @@ eliobj = el.Elicit(
     seeds=(2025,),
     epochs=500,
 )
+eliobj
 
 # %% [markdown]
-# Print the `eliobj` to see a summary of the settings.
-
-# %%
-eliobj
+# Notice the first line of the summary. The flow has about 53,000 weights. The
+# parametric prior of the first tutorial has five hyperparameters.
+#
+# Now, we start the training. It takes one to two minutes.
 
 # %%
 fit = eliobj.fit(expert)
-
-# %% [markdown]
-# `fit()` returns a `Fit` object. Print it to see a summary of the result.
 
 # %%
 fit
 
 # %% [markdown]
-# ## Results
+# Notice the three rows `cor`. They are the correlations of the pairs
+# (`beta0`, `beta1`), (`beta0`, `sigma`) and (`beta1`, `sigma`).
+# The summary has no table of hyperparameters, because the weights of a flow
+# have no meaning of their own.
 #
-# ### Convergence of the loss
+# ## Step 6: Check the result
 #
-# The loss must decrease and then stay flat.
+# ### Did the training converge?
+#
+# First, we look at the loss.
 
 # %%
 fit.plot.loss(figsize=(7, 3));
 
 # %% [markdown]
-# ### Convergence of the prior marginals
+# The loss falls and then stays flat.
 #
-# A deep prior has no hyperparameter to plot. The plot shows the mean and
-# the standard deviation of each prior marginal. Each must settle on one
-# value.
+# Next, we look at the mean and the standard deviation of each parameter.
+# They replace the plot of the hyperparameters.
 
 # %%
 fit.plot.marginals(figsize=(8.5, 3.5));
 
 # %% [markdown]
-# ### Expert expectations
+# Each line settles on one value. Notice that the lines need more epochs than
+# the loss. Look at both plots before you stop the training.
 #
-# Each point compares one elicited quantile of the expert with the same
-# quantile of the learned model. The points lie on the diagonal when the
-# learned prior reproduces the expert data.
+# ### Does the prior reproduce the expert data?
+#
+# This is the most important check.
 
 # %%
-fit.plot.elicits(cols=5, figsize=(11, 2.4));
+fit.plot.elicits(cols=3, figsize=(8, 4.8));
 
 # %% [markdown]
-# ### Learned prior distributions
-
-# %%
-fit.plot.prior_marginals(cols=3, figsize=(8, 2.4));
-
-# %% [markdown]
-# ### Learned joint prior
+# The quantiles lie close to the diagonal. For the correlations, the plot shows
+# the expert value and the learned value of each pair next to each other.
 #
-# The joint prior shows the dependence between the model parameters. The
-# expert assumes independence, so the pairs must show no correlation.
+# ### Which prior did we learn?
 
 # %%
 fit.plot.prior_joint();
 
+# %% tags=["hide"]
+import matplotlib.pyplot as plt
+
+fig, _ = fit.plot.prior_joint()
+fig.savefig("../graphics/getting-started-deep-goal.png", dpi=150)
+plt.close(fig)
+
 # %% [markdown]
+# This is the plot from the introduction. The cloud of `beta0` and `beta1` is
+# tilted, as the expert expects. Independent priors cannot show this.
+#
+# Notice also the density of `sigma`: a peak at zero and a second bump. We chose no
+# prior family, so no family makes the density smooth, and the expert data do
+# not rule out this shape. If you need a certain shape, use a parametric prior.
+#
 # ## Next steps
 #
-# We learned a joint prior with a normalizing flow.
-# We checked its marginals and its correlations with the plots.
+# You have learned a joint prior with a normalizing flow, and checked that it
+# reproduces the expert data.
 #
-# - [Getting started with parametric priors][getting-started-with-parametric-priors] gives each parameter a prior family.
-# - The [how-to guides][how-to-guides] solve one task each, for example saving the `eliobj`.
+# - [A prior for a panel of experts][a-prior-for-a-panel-of-experts] combines the data of several experts.
+# - [Save and load the eliobj][save-and-load-the-eliobj] keeps the fit for later.
