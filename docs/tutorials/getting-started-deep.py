@@ -222,8 +222,9 @@ targets = [
 # ## Expert elicitation
 #
 # We do not ask a real expert. We define a ground truth, the **oracle**, and
-# simulate the answers that the oracle gives. Because we know the true
-# prior, we can later see whether `elicito` recovers it.
+# simulate the answers that the oracle gives. We use the ground truth only to
+# create these answers. Different priors can lead to the same answers, so we
+# later check whether the learned prior reproduces the answers.
 
 # %%
 ground_truth = {
