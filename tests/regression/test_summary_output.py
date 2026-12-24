@@ -88,6 +88,7 @@ def summary_tree(
     tree.attrs = dict(
         method=method,
         epochs=600,
+        fit_time=125.4,
         replication=label,
         reps=reps,
         draw_targets=["y2"],

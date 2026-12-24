@@ -3,6 +3,7 @@ The Elicit object, which fits, samples and saves an elicitation method
 """
 
 import os
+import time
 import warnings
 from collections import defaultdict
 from collections.abc import Callable
@@ -564,6 +565,7 @@ class Elicit:
 
         self._delete_results(overwrite)
         self.expert = expert
+        start = time.perf_counter()
 
         self.temp_results = []
         self.temp_history = []
@@ -607,6 +609,8 @@ class Elicit:
             self.parameters,
             self.expert,
         )
+        # wall time of all replications, with the initialization
+        self.results.attrs["fit_time"] = time.perf_counter() - start
 
         delattr(self, "temp_history")
         delattr(self, "temp_results")

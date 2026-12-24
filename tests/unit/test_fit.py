@@ -9,7 +9,7 @@ import optax
 import pytest
 
 import elicito as el
-from elicito.fit import Fit
+from elicito.fit import Fit, _duration, _format
 
 
 def linear_model(b0, b1, *, key):
@@ -119,3 +119,40 @@ def test_plot_lists_the_bound_plots(fit):
 def test_unknown_plot_raises(fit):
     with pytest.raises(AttributeError, match="No plot named 'missing'"):
         fit.plot.missing()
+
+
+def test_summary_holds_the_time_of_the_fit(fit):
+    seconds = fit.summary().attrs["fit_time"]
+
+    # the full fit takes at least as long as the epochs of one replication
+    epochs = fit.results["history_stats/time_epoch"].sum("epoch").max()
+    assert seconds >= float(epochs)
+    assert "\nTime: " in repr(fit)
+
+
+def test_summary_of_a_fit_without_a_stored_time_leaves_it_out(fit):
+    """a file of an earlier version has no time"""
+    attrs = fit.results.attrs
+    stored = attrs.pop("fit_time")
+    try:
+        summary = fit.summary()
+    finally:
+        attrs["fit_time"] = stored
+
+    assert "fit_time" not in summary.attrs
+    assert "Time:" not in _format(summary)
+
+
+@pytest.mark.parametrize(
+    "seconds, text",
+    [
+        (0.04, "0.0 s"),
+        (18.26, "18.3 s"),
+        (59.97, "1 min 0 s"),
+        (125.4, "2 min 5 s"),
+        (3599.7, "1 h 0 min"),
+        (7384.0, "2 h 3 min"),
+    ],
+)
+def test_duration_uses_a_readable_unit(seconds, text):
+    assert _duration(seconds) == text

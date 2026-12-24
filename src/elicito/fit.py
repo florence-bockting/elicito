@@ -221,6 +221,16 @@ def _table(ds: xr.Dataset, row_dim: str) -> str:
     return "\n".join(lines)
 
 
+def _duration(seconds: float) -> str:
+    """Format a time in seconds with a readable unit"""
+    if round(seconds, 1) < 60:  # noqa: PLR2004
+        return f"{seconds:.1f} s"
+    minutes, rest = divmod(round(seconds), 60)
+    if minutes < 60:  # noqa: PLR2004
+        return f"{minutes} min {rest} s"
+    return f"{minutes // 60} h {minutes % 60} min"
+
+
 def _format(tree: xr.DataTree) -> str:
     """Format a summary tree in the style of brms"""
     attrs = tree.attrs
@@ -228,6 +238,8 @@ def _format(tree: xr.DataTree) -> str:
         f"Method: {attrs['method']} ({attrs['epochs']} epochs)",
         f"Shown: replication {attrs['reps']} ({attrs['replication']})",
     ]
+    if "fit_time" in attrs:
+        lines.insert(1, f"Time: {_duration(attrs['fit_time'])}")
     for group, (title, row_dim) in _GROUPS.items():
         if group in tree.children:
             table = _table(tree[group].to_dataset(), row_dim)
@@ -338,6 +350,9 @@ class Fit:
             reps=reps,
             draw_targets=draw_targets,
         )
+        # a file of an earlier version has no time
+        if "fit_time" in self.results.attrs:
+            tree.attrs["fit_time"] = float(self.results.attrs["fit_time"])
         return tree
 
 

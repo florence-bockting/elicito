@@ -147,6 +147,13 @@ def test_a_loaded_fit_has_the_same_hyperparameters(parametric, tmp_path):
     assert loaded.hyperparameters() == Fit(parametric).hyperparameters()
 
 
+def test_a_loaded_fit_has_the_time_of_the_fit(parametric, tmp_path):
+    loaded = save_and_load(parametric, build(), tmp_path)
+
+    assert parametric.results.attrs["fit_time"] > 0
+    assert loaded.results.attrs["fit_time"] == parametric.results.attrs["fit_time"]
+
+
 def test_a_loaded_fit_has_the_answers_of_the_expert(parametric, tmp_path):
     loaded = save_and_load(parametric, build(), tmp_path)
 
