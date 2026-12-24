@@ -983,7 +983,7 @@ def priorpredictive(
     axes[0].spines[["right", "top"]].set_visible(False)
     axes[0].tick_params(axis="y", labelsize="x-small")
     axes[0].tick_params(axis="x", labelsize="x-small")
-    axes[0].set_xlabel(r"$y_{pred}$", fontsize="small")
+    axes[0].set_xlabel(target, fontsize="small")
 
     return fig, axes
 
@@ -996,7 +996,7 @@ def prior_averaging(  # noqa: PLR0913, PLR0915
     height_ratio: list[int | float] = [1, 1.5],
     weight_factor: float = 1.0,
     seed: int = 123,
-    xlim_weights: float = 0.2,
+    xlim_weights: float | None = None,
     samples: Any = None,
     **kwargs: dict[Any, Any],
 ) -> tuple["matplotlib.figure.Figure", np.ndarray[Any, Any]]:
@@ -1019,7 +1019,8 @@ def prior_averaging(  # noqa: PLR0913, PLR0915
     weight_factor : float, optional
         weighting factor of each model in prior averaging
     xlim_weights : float, optional
-        limit of x-axis of weights plot
+        upper limit of the x-axis of the weights plot. If None, the axis shows
+        the full length of every bar.
     samples : xr.DataTree, optional
         result of :func:`elicito.elicit.Elicit.sample`. If None, the plot runs one
         forward simulation of its own.

@@ -169,6 +169,7 @@ class TestPlottingFunctions:
         fig, axes = el.plots.priorpredictive(fitted_eliobj, target=target_name)
         assert fig is not None
         assert axes.shape == (1,)
+        assert axes[0].get_xlabel() == target_name
         plt.close(fig)
 
     def test_prior_averaging_plot(self, fitted_eliobj):
@@ -178,6 +179,21 @@ class TestPlottingFunctions:
         assert axes.shape == (2,)
         assert axes[0].get_suptitle() == "Prior averaging (weights)"
         assert axes[1].get_suptitle() == "Prior distributions"
+        plt.close(fig)
+
+    def test_prior_averaging_shows_the_full_weight_bars(self, fitted_eliobj):
+        """Test that the default x-axis ends after the longest bar."""
+        fig, axes = el.plots.prior_averaging(fitted_eliobj)
+        ax = axes[0].axes[0]
+        longest = max(bar.get_width() for bar in ax.patches)
+        assert ax.get_xlim()[0] == 0
+        assert ax.get_xlim()[1] >= longest
+        plt.close(fig)
+
+    def test_prior_averaging_uses_a_given_weight_limit(self, fitted_eliobj):
+        """Test that `xlim_weights` sets the end of the x-axis."""
+        fig, axes = el.plots.prior_averaging(fitted_eliobj, xlim_weights=0.5)
+        assert axes[0].axes[0].get_xlim() == (0, 0.5)
         plt.close(fig)
 
     def test_plots_require_fitted_object(self, unfitted_eliobj):
