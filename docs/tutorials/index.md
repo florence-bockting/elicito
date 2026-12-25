@@ -1,8 +1,41 @@
+---
+hide:
+  - toc
+---
+
 # Tutorials
 
 The tutorials are **learning-oriented**. Each tutorial takes you through
 one complete elicitation, from the generative model to the learned prior.
+Start with the first one: the other two build on it.
 
-+ Getting started with learning independent, parametric priors from expert knowledge [Go to notebook](getting-started-param.ipynb)
-+ Getting started with learning joint, non-parametric prior from expert knowledge [Go to notebook](getting-started-deep.ipynb)
-+ A prior for a panel of experts, with partial pooling [Go to notebook](multiple-experts.ipynb)
+<div class="grid cards picture-cards" markdown>
+
+-   ![Expert data against the statistics of the learned prior](../graphics/getting-started-param-goal.png){ .first-panels }
+
+    **[Parametric priors](getting-started-param.ipynb)**
+
+    Learn one prior for each parameter of a linear regression from the data
+    of one expert.
+
+    *Start here. The fit takes less than a minute.*
+
+-   ![Learned joint prior of three model parameters](../graphics/getting-started-deep-goal.png)
+
+    **[A joint prior](getting-started-deep.ipynb)**
+
+    Learn a joint prior with a normalizing flow, without a prior family. The
+    parameters can be correlated.
+
+    *The fit takes one to two minutes.*
+
+-   ![Prior of each expert and the population prior](../graphics/getting-started-panel-goal.png){ .whole }
+
+    **[A panel of experts](multiple-experts.ipynb)**
+
+    Learn a prior for each of five experts who do not agree, and one
+    population prior for the panel.
+
+    *The fit takes about five minutes.*
+
+</div>

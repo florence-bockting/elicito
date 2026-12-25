@@ -7,6 +7,7 @@ not know about experts.
 """
 
 import inspect
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -22,6 +23,16 @@ OFFSET = "__offset"
 def suffix(name: str, expert: int) -> str:
     """Return the name of a quantity of one expert in the panel"""
     return f"{name}__e{expert}"
+
+
+def label(text: str, experts: list[str]) -> str:
+    """Replace the suffix at the end of a text with the name of the expert"""
+
+    def named(match: re.Match[str]) -> str:
+        expert = int(match[1])
+        return f", {experts[expert]}" if expert < len(experts) else match[0]
+
+    return re.sub(r"__e(\d+)(?=\)?$)", named, text)
 
 
 def _shifted(family: Callable[..., Any], over: dict[str, Hyper]) -> Callable[..., Any]:
