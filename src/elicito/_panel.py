@@ -26,13 +26,13 @@ def suffix(name: str, expert: int) -> str:
 
 
 def label(text: str, experts: list[str]) -> str:
-    """Replace each suffix in a text with the name of the expert"""
+    """Replace the suffix at the end of a text with the name of the expert"""
 
     def named(match: re.Match[str]) -> str:
         expert = int(match[1])
         return f", {experts[expert]}" if expert < len(experts) else match[0]
 
-    return re.sub(r"__e(\d+)\b", named, text)
+    return re.sub(r"__e(\d+)(?=\)?$)", named, text)
 
 
 def _shifted(family: Callable[..., Any], over: dict[str, Hyper]) -> Callable[..., Any]:

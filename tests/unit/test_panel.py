@@ -154,5 +154,8 @@ def test_a_label_names_the_expert():
 
     assert _panel.label("y_X0__e1", experts) == "y_X0, Ben"
     assert _panel.label("total loss", experts) == "total loss"
+    assert _panel.label("mean(mu0__e1)", experts) == "mean(mu0, Ben)"
+    # only the last suffix belongs to the panel
+    assert _panel.label("y__e0-x__e1", experts) == "y__e0-x, Ben"
     # not a suffix of this panel
     assert _panel.label("y__e2", experts) == "y__e2"
