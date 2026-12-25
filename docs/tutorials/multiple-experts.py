@@ -15,16 +15,30 @@
 # %% [markdown]
 # # A prior for a panel of experts
 #
-# In this tutorial, we learn one prior for a panel of five experts who do not agree.
-# Each expert gets a prior of their own.
-# The experts share a panel value, and each expert has an offset from it.
-# The result is the **population prior**: the prior of a new expert from the same panel.
+# In this tutorial, we learn a prior for a linear regression from the data of
+# five experts. The experts do not agree. `elicito` learns a prior for each
+# expert, and one prior for the whole panel: the **population prior**.
 #
-# We go through three steps:
+# At the end, we have this plot:
 #
-# 1. Simulate the answers of five experts.
-# 2. Fit the panel with partial pooling.
-# 3. Check the offsets and the population prior.
+# ![Prior of each expert and the population prior](../../graphics/getting-started-panel-goal.png)
+#
+# Each line is the prior of one expert.
+# The grey area is the population prior: the prior of a new expert from the same panel.
+#
+# We go through six steps:
+#
+# 1. Write the model.
+# 2. Choose the prior families.
+# 3. Choose the questions for the experts.
+# 4. Get the expert data.
+# 5. Learn the priors.
+# 6. Check the result.
+#
+# Before you start, read
+# [Getting started with parametric priors][getting-started-with-parametric-priors].
+# It explains the first three steps in more detail.
+# The tutorial runs in about five minutes on a laptop, without a GPU.
 
 # %% tags=["hide"]
 import joblib
@@ -37,96 +51,39 @@ def _warm() -> None:
 joblib.Parallel(n_jobs=4)(joblib.delayed(_warm)() for _ in range(4))
 
 # %% [markdown]
-# ## Imports
+# First, we import the packages.
 
 # %%
-from functools import partial
 from typing import Any
 
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
-import numpy as np
 import numpyro.distributions as dist
 
 import elicito as el
 
 # %% [markdown]
-# ## The model of one expert
+# ## Step 1: Write the model
 #
-# The model is the linear regression of
-# [Getting started with parametric priors][getting-started-with-parametric-priors].
-# We write it for one expert.
-# `elicito` runs it once for each expert.
-
+# The model is the same function as in the first tutorial. It simulates the
+# outcome at three values of the predictor: $X_0$, $X_1$ and $X_2$.
+# We write it for one expert. `elicito` runs it for each expert.
 
 # %%
-def X_design(N: int, quantiles: list[float]) -> Any:
-    """
-    Compute the design matrix
-
-    Parameters
-    ----------
-    N
-        number of observations
-
-    quantiles
-        percentiles of the scaled predictor, from 0 to 100
-
-    Returns
-    -------
-    :
-        design matrix with one row per percentile
-    """
-    X = np.arange(N, dtype=np.float32)
-    X_scaled = X / X.std()
-    X_sel = np.percentile(X_scaled, quantiles)
-    design = np.stack([np.ones(X_sel.shape), X_sel], -1)
-    return jnp.asarray(design, dtype=jnp.float32)
+X = jnp.array([0.84, 1.68, 2.51])
 
 
-class ToyModel:
-    """
-    Generative model of the linear regression
-    """
+def model(beta0: Any, beta1: Any, sigma: Any, *, key: Any) -> dict[str, Any]:
+    """Simulate the outcome for one draw of the parameters"""
+    epred = beta0 + beta1 * X
+    ypred = dist.Normal(epred, sigma).sample(key)
+    return dict(y_X0=ypred[0], y_X1=ypred[1], y_X2=ypred[2], ypred=ypred, epred=epred)
 
-    def __call__(
-        self, beta0: Any, beta1: Any, sigma: Any, design_matrix: Any, *, key: Any
-    ) -> dict[str, Any]:
-        """
-        Compute the target quantities from the generative model
-
-        Parameters
-        ----------
-        beta0, beta1, sigma
-            one draw of the model parameters
-
-        design_matrix
-            design matrix
-
-        key
-            JAX random key of this draw
-
-        Returns
-        -------
-        :
-            dictionary with the target quantities
-        """
-        # linear predictor
-        epred = design_matrix @ jnp.stack([beta0, beta1])
-
-        # prior predictive distribution
-        ypred = dist.Normal(epred, sigma).sample(key)
-
-        # outcome at the three selected predictor values
-        y_X0, y_X1, y_X2 = ypred[0], ypred[1], ypred[2]
-
-        return dict(y_X0=y_X0, y_X1=y_X1, y_X2=y_X2)
-
-
-model = partial(ToyModel(), design_matrix=X_design(N=30, quantiles=[25, 50, 75]))
 
 # %% [markdown]
-# Each expert states five quantiles of the outcome at three values of the predictor.
+# ## Step 2: Choose the prior families
+#
+# The prior families are also the same. Every expert gets a prior of these families.
 
 # %%
 parameters = {
@@ -135,59 +92,75 @@ parameters = {
     "sigma": el.prior(dist.HalfNormal, scale="sigma2"),
 }
 
+# %% [markdown]
+# ## Step 3: Choose the questions for the experts
+#
+# We ask every expert the questions of the first tutorial: quantiles of the
+# outcome at $X_0$, $X_1$ and $X_2$, and quantiles of $R^2$, the share of
+# variance that the predictor explains.
+
+
+# %%
+def r_squared(ypred: Any, epred: Any) -> Any:
+    """Compute the share of variance that the predictor explains"""
+    var_epred = jnp.var(epred)
+    var_noise = jnp.var(ypred - epred)
+    return var_epred / (var_epred + var_noise)
+
+
 PROBS = (0.05, 0.25, 0.50, 0.75, 0.95)
-targets = [el.quantiles(f"y_X{k}", probs=PROBS) for k in range(3)]
+
+targets = [
+    el.quantiles("y_X0", probs=PROBS),
+    el.quantiles("y_X1", probs=PROBS),
+    el.quantiles("y_X2", probs=PROBS),
+    el.quantiles("R2", output=r_squared, loss=el.losses.L2, weight=0.5),
+]
 
 # %% [markdown]
-# ## The panel
+# ## Step 4: Get the expert data
 #
-# We simulate the panel, so we know the truth.
-# Expert $e$ has the prior $\beta_{j,e} \sim \text{Normal}(\mu_j + \delta_{j,e}, \sigma_j)$.
-# The offsets $\delta_{j,e}$ have the spread $\tau_j$: the disagreement in the panel.
-# The disagreement is large for the intercept ($\tau_0 = 3$) and small for the slope ($\tau_1 = 1$).
+# For this tutorial, we simulate the five experts. We choose a prior for each
+# expert, and use it only to create the expert data.
+#
+# The experts disagree about the intercept `beta0`: they expect values from 1 to 10.
+# They almost agree about the slope `beta1`.
+
 
 # %%
-EXPERTS = (1, 2, 3, 4, 5)
-MU = (5.0, 2.0)
-SIGMA = (1.0, 1.0)
-TAU = (3.0, 1.0)
-S = 7.0
-
-rng = np.random.default_rng(2025)
-# one row per expert, one column per coefficient
-DELTA = rng.normal(loc=0.0, scale=TAU, size=(len(EXPERTS), 2))
-
-
-def oracle(e: int) -> Any:
-    """Return the answers of expert e, simulated from their true prior"""
-    d0, d1 = DELTA[e - 1]
-    ground_truth = {
-        "beta0": dist.Normal(loc=float(MU[0] + d0), scale=SIGMA[0]),
-        "beta1": dist.Normal(loc=float(MU[1] + d1), scale=SIGMA[1]),
-        "sigma": dist.HalfNormal(scale=S),
+def simulate_expert(intercept: float, slope: float) -> Any:
+    """Simulate an expert who expects this intercept and this slope"""
+    expert_prior = {
+        "beta0": dist.Normal(loc=intercept, scale=1.0),
+        "beta1": dist.Normal(loc=slope, scale=1.0),
+        "sigma": dist.HalfNormal(scale=7.0),
     }
-    return el.expert.simulator(ground_truth=ground_truth, num_samples=10_000)
+    return el.expert.simulator(ground_truth=expert_prior, num_samples=10_000)
 
 
-experts = {f"expert {e}": oracle(e) for e in EXPERTS}
-
-# %% [markdown]
-# Five offsets are a small sample.
-# Their standard deviation is the best estimate of $\tau_j$ that any method can reach from this panel.
-
-# %%
-DELTA_SD = DELTA.std(axis=0, ddof=1)
-print(f"sd of the true offsets: {DELTA_SD[0]:.2f}, {DELTA_SD[1]:.2f}")
+experts = {
+    "expert 1": simulate_expert(intercept=1.0, slope=2.0),
+    "expert 2": simulate_expert(intercept=3.0, slope=1.5),
+    "expert 3": simulate_expert(intercept=5.0, slope=2.5),
+    "expert 4": simulate_expert(intercept=6.0, slope=1.0),
+    "expert 5": simulate_expert(intercept=10.0, slope=2.0),
+}
 
 # %% [markdown]
-# ## Fit the panel
+# A panel is a dictionary with one entry for each expert. It can have any size.
+# For a real expert, replace the simulated expert by a dictionary of numbers, as in
+# [Use the data of a real expert][use-the-data-of-a-real-expert].
 #
-# `pool=el.partial(over=["mu0", "mu1"])` gives each expert an offset from the panel value of `mu0` and `mu1`.
-# All experts share the other hyperparameters.
-# `elicito` estimates the spread of the offsets from the answers.
-# [`partial`][elicito.specs.partial] explains the settings.
+# ## Step 5: Learn the priors
 #
-# The panel fit is slow: it searches 15 hyperparameters, twice.
+# The setting `pool` tells `elicito` how to combine the experts.
+# With `el.partial(over=["mu0", "mu1"])`:
+#
+# - The panel has one value of `mu0` and one value of `mu1`.
+# - Each expert gets an **offset** from these two values.
+# - All experts share `sigma0`, `sigma1` and `sigma2`.
+#
+# The spread of the offsets is called `tau`. It measures the disagreement in the panel.
 
 # %%
 eliobj = el.Elicit(
@@ -195,80 +168,102 @@ eliobj = el.Elicit(
     targets,
     parameters,
     pool=el.partial(over=["mu0", "mu1"]),
-    seeds=(2025, 2026, 2027, 2028, 2029),
+    seeds=(2025, 2026, 2027, 2028),
     epochs=3000,
-    verbose=False,
+    kappa=0.1,
 )
 
+# %% [markdown]
+# Now, we start the training. `elicito` fits the panel twice: the first fit
+# estimates `tau`, and the second fit uses it.
+# [A panel of experts][a-panel-of-experts] explains why.
+
+# %%
 panel = eliobj.fit(experts)
+
+# %%
 panel
 
 # %% [markdown]
-# ## Check the fit
+# The row `panel` shows the values of the panel. The other rows add the offset of each expert.
+# Notice that the rows differ in `mu0` and `mu1` only.
 #
-# Each point compares one answer of one expert with the same quantile of the learned model.
-# The points lie on the diagonal when the learned priors reproduce the answers.
+# The line `tau` shows the disagreement. It is much larger for `mu0` than for
+# `mu1`: the experts disagree about the intercept, and almost agree about the slope.
+#
+# ## Step 6: Check the result
+#
+# ### Did the training converge?
+#
+# We look at the loss and at the hyperparameters. Each line is one replication.
 
 # %%
-panel.joint.plot.elicits(cols=3, figsize=(7, 11));
-
-# %% [markdown]
-# The learned spread of the offsets must be near the standard deviation of the true offsets.
+panel.plot.loss(figsize=(7, 3));
 
 # %%
-for (name, tau), sd in zip(panel.tau.items(), DELTA_SD):
-    print(f"{name}: learned tau = {tau:.2f}, sd of the true offsets = {sd:.2f}")
+panel.plot.hyperparameter(cols=5, figsize=(10, 6));
 
 # %% [markdown]
-# The learned offsets must follow the true offsets.
-# The panel value takes the mean of the offsets, so we centre the truth.
+# The loss falls and then stays flat. For each hyperparameter, the four lines
+# end close together. The lines of `sigma0` meet only near the end.
+# Look at this plot before you lower `epochs`.
+#
+# The plot `mu0, expert 1` shows the offset of expert 1 from `mu0`.
+#
+# ### Do the priors reproduce the expert data?
+#
+# This is the most important check. Each row is one expert.
 
 # %%
-offsets = panel.offsets()
-truth = DELTA - DELTA.mean(axis=0)
-
-fig, axes = plt.subplots(1, 2, figsize=(8, 3), sharex=True)
-for j, (name, ax) in enumerate(zip(["mu0", "mu1"], axes)):
-    ax.axhline(0, color="0.8", lw=1)
-    ax.plot(EXPERTS, truth[:, j], "o", color="0.2", label="truth, centred")
-    ax.plot(EXPERTS, offsets[name].values, "^", label="learned")
-    ax.set(title=rf"$\delta_{{{j},e}}$", xlabel="expert", xticks=EXPERTS)
-axes[0].legend(frameon=False)
-fig.tight_layout();
+panel.plot.elicits(cols=4, figsize=(9, 11));
 
 # %% [markdown]
-# ## The population prior
+# The points of every expert lie on the diagonal or close to it. The median of
+# $R^2$ differs most, for example for expert 4.
 #
-# A new expert from the same panel has the population prior
-# $\beta_j \sim \text{Normal}\left(\mu_j, \sqrt{\sigma_j^2 + \tau_j^2}\right)$.
-# The disagreement makes it wider than the prior of one expert.
+# Partial pooling is a compromise. The experts share the scales, and the second
+# fit pulls each offset toward zero. So the priors need not match every answer exactly.
 #
-# Five experts cannot show the true population prior.
-# The dashed line is the population prior that this panel allows.
-# Its centre is the mean of the five true priors.
-# Its spread holds the standard deviation of the five true offsets.
+# ### Which priors did we learn?
+#
+# Last, we plot the prior of each expert and the population prior.
+# `panel.hyperparameters()` returns the values of one expert.
+# `panel.population_prior()` returns samples of the population prior.
 
 # %%
 population = panel.population_prior()
+expert_values = {name: panel.hyperparameters(name) for name in panel.experts}
 
 fig, axes = plt.subplots(1, 2, figsize=(9, 3))
 for j, ax in enumerate(axes):
-    draws = population[f"beta{j}"].values.ravel()
-    centre = float(MU[j] + DELTA[:, j].mean())
-    sd = float(np.sqrt(SIGMA[j] ** 2 + DELTA_SD[j] ** 2))
-    grid = np.linspace(centre - 4 * sd, centre + 4 * sd, 300, dtype=np.float32)
-    ax.hist(draws, bins=60, density=True, color="0.7", label="learned")
-    density = np.exp(dist.Normal(centre, sd).log_prob(grid))
-    ax.plot(grid, density, "k--", label="this panel")
-    ax.set(title=rf"$\beta_{j}$", yticks=[])
+    samples = population[f"beta{j}"].values
+    ax.hist(samples, bins=60, density=True, color="0.85", label="population prior")
+    grid = jnp.linspace(samples.min(), samples.max(), 300)
+    for name, values in expert_values.items():
+        prior = dist.Normal(values[f"mu{j}"], values[f"sigma{j}"])
+        ax.plot(grid, jnp.exp(prior.log_prob(grid)), label=name)
+    ax.set(title=f"beta{j}", yticks=[])
     ax.spines[["left", "right", "top"]].set_visible(False)
-axes[1].legend(frameon=False)
+axes[1].legend(frameon=False, fontsize="small")
 fig.tight_layout();
 
+# %% tags=["hide"]
+fig.savefig("../graphics/getting-started-panel-goal.png", dpi=150)
+
 # %% [markdown]
+# This is the plot from the introduction. The priors of `beta0` lie far apart,
+# so the population prior is much wider than the prior of one expert.
+# The priors of `beta1` almost overlap, so the population prior is only a little wider.
+#
+# If your analysis needs one prior, use the population prior. It holds the
+# uncertainty of each expert and the disagreement between them.
+#
 # ## Next steps
 #
-# We learned the priors of five experts and the population prior of their panel.
+# You have learned a prior for each expert and a population prior for the panel,
+# and checked that the priors reproduce the expert data.
 #
-# - [A panel of experts][a-panel-of-experts] explains the offsets, and why `elicito` fits the panel in two stages.
-# - `pool=None` fits each expert alone. `pool="complete"` learns one prior for all experts. [`Elicit`][elicito.elicit.Elicit] lists all settings.
+# - [A panel of experts][a-panel-of-experts] explains the offsets and the two fits.
+# - `pool=None` fits each expert alone. `pool="complete"` learns one prior for all experts.
+#   [`Elicit`][elicito.elicit.Elicit] lists all settings.
+# - [Save and load the eliobj][save-and-load-the-eliobj] keeps the fit for later.
