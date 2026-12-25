@@ -30,7 +30,8 @@ shutil.rmtree("results", ignore_errors=True)
 # %% [markdown]
 # ## Write the setup as a function
 #
-# This guide uses a normal outcome with an unknown mean. Any `eliobj` works.
+# This guide uses a normal outcome with an unknown mean. You can save
+# and load any `eliobj`.
 
 # %%
 import warnings
@@ -91,7 +92,8 @@ loaded
 
 # %% [markdown]
 # `loaded` has the same methods as the result of `fit()`, for example
-# `loaded.plot.elicits()`. It also has the same hyperparameters:
+# `loaded.plot.elicits()`. It also has the same results. The prior in this guide is
+# parametric, so you can compare the hyperparameters. A deep prior has none:
 
 # %%
 print("fitted:", fit.hyperparameters())
