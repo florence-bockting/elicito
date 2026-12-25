@@ -15,10 +15,11 @@
 # %% [markdown]
 # # Use a custom elicitation technique
 #
-# `el.quantiles`, `el.correlation` and `el.identity` cover the common
-# questions. For another question, define the statistic yourself with
-# `el.custom`. This guide asks the expert for the probability that the
-# outcome is larger than 10.
+# `el.quantiles`, `el.correlation` and `el.identity` cover the common questions.
+# For another question, write the statistic yourself and give it to `el.custom`.
+#
+# This guide asks the expert for the probability that the outcome is larger
+# than 10.
 
 # %% [markdown]
 # ## Imports
@@ -32,93 +33,76 @@ import numpyro.distributions as dist
 import elicito as el
 
 # %% [markdown]
-# ## The generative model
+# ## Write the model
 #
-# The outcome $y$ is normal with mean $\mu$ and standard deviation 1. We learn
-# the prior $\mu \sim \text{Normal}(\mu_0, \sigma_0)$.
+# The outcome $y$ is normal, with the mean $\mu$ and the standard deviation 1. We
+# learn the prior $\mu \sim \text{Normal}(\mu_0, \sigma_0)$.
 
 
 # %%
-class Model:
-    """Normal outcome with an unknown mean"""
-
-    def __call__(self, mu: Any, *, key: Any) -> dict[str, Any]:
-        """
-        Simulate the outcome
-
-        Parameters
-        ----------
-        mu
-            one draw of the mean
-
-        key
-            JAX random key of this draw
-
-        Returns
-        -------
-        :
-            dictionary with the model outputs
-        """
-        ypred = dist.Normal(loc=mu, scale=1.0).sample(key)
-        return dict(ypred=ypred)
+def model(mu: Any, *, key: Any) -> dict[str, Any]:
+    """Simulate the outcome for one draw of the mean"""
+    return dict(y=dist.Normal(mu, 1.0).sample(key))
 
 
 parameters = {"mu": el.prior(dist.Normal, loc="mu0", scale="sigma0")}
 
-
 # %% [markdown]
-# ## The custom statistic
+# ## Write the statistic
 #
-# A custom statistic is a function. Follow these rules:
-#
-# - The name of the target must be the name of a model output. Here the target
-#   `ypred` reads the model output `ypred`.
-# - The function receives the target quantities by the names of its
-#   arguments. Here the argument `ypred` receives the target quantity
-#   `ypred`, with the shape `(B, num_samples)`: all draws, not one.
-# - The function returns one value for each batch, or one row of values for
-#   each batch. The shape is `(B,)` or `(B, k)`.
-# - `el.custom` has no default loss. Give one with `loss=`.
+# The statistic is a function of the simulated outcomes:
 
 
 # %%
-THRESHOLD = 10.0
-
-
-def prob_above_10(ypred: Any) -> Any:
+def prob_above_10(y: Any) -> Any:
     """Return the share of simulated outcomes that are larger than 10"""
-    return jnp.mean(ypred > THRESHOLD, axis=1)
+    return jnp.mean(y > 10.0, axis=1)
 
 
+# %% [markdown]
+# Follow these rules:
+#
+# - **Argument:** the function receives the model output by name. Here, `y`
+#   receives the model output `y`.
+# - **Shape of the argument:** `y` has the shape `(B, num_samples)`. The function
+#   gets all draws at once, not one draw as the model does.
+# - **Return value:** return one number for each of the `B` batches, or one row of
+#   numbers for each batch.
+#
+# > **Note:** a share like this one has no useful gradient. It works with CMA-ES,
+# > the default optimizer for a parametric prior, but not with Adam.
+#
+# ## Use the statistic in a target
+#
+# The first argument of `el.custom` is the name of the model output. It is also
+# the key of the expert's answer. There is no default loss, so give one with
+# `loss`.
+#
+# One probability cannot fix two hyperparameters. We therefore also ask for the
+# quartiles of $y$. This target needs another name, so `output` names the model
+# output:
+
+# %%
 targets = [
-    el.quantiles("y", output="ypred", probs=(0.25, 0.50, 0.75)),
-    el.custom("ypred", func=prob_above_10, loss=el.losses.L2),
+    el.quantiles("y_quartiles", output="y", probs=(0.25, 0.50, 0.75)),
+    el.custom("y", func=prob_above_10, loss=el.losses.L2),
 ]
 
 # %% [markdown]
-# ## The expert answers
+# ## Fit the model
 #
-# The expert gives the quartiles of $y$ and the probability that $y$ is
-# larger than 10. The key of each answer is the name of its target.
+# The expert gives the three quartiles, and a probability of 19 % that the outcome
+# is larger than 10:
 
 # %%
-expert = {"y": [6.5, 8.0, 9.5], "ypred": [0.19]}
+expert_data = {"y_quartiles": [6.5, 8.0, 9.5], "y": [0.19]}
 
-# %% [markdown]
-# ## Training
-
-# %%
-eliobj = el.Elicit(
-    Model(), targets, parameters, seeds=(2025,), epochs=400, verbose=False
-)
-
-fit = eliobj.fit(expert)
+eliobj = el.Elicit(model, targets, parameters, epochs=400, verbose=False)
+fit = eliobj.fit(expert_data)
 fit
 
 # %% [markdown]
-# The answers come from $\mu \sim \text{Normal}(8, 2)$. The learned
-# hyperparameters must be near $\mu_0 = 8$ and $\sigma_0 = 2$. The plot
-# compares each answer of the expert with the statistic of the model.
+# Compare the statistics of the learned prior with the answers of the expert:
 
 # %%
-fit.plot.elicits(cols=2, figsize=(6, 2.6))
+fit.plot.elicits(cols=2, figsize=(6, 2.6));
