@@ -77,9 +77,16 @@ _PLOTS = (
 class _Plots:
     """Plot functions of `elicito.plots`, bound to one fit"""
 
-    def __init__(self, eliobj: "Elicit", sample: Callable[[], Any]) -> None:
+    def __init__(
+        self,
+        eliobj: "Elicit",
+        sample: Callable[[], Any],
+        experts: list[str] | None = None,
+    ) -> None:
         self._eliobj = eliobj
         self._sample = sample
+        # names of the experts, if the fit is the joint fit of a panel
+        self._experts = experts
 
     def __getattr__(self, name: str) -> Callable[..., Any]:
         if name not in _PLOTS:
@@ -91,7 +98,12 @@ class _Plots:
         def bound(*args: Any, **kwargs: Any) -> Any:
             if "samples" in inspect.signature(func).parameters:
                 kwargs.setdefault("samples", self._sample())
-            return func(self._eliobj, *args, **kwargs)
+            fig, axes = func(self._eliobj, *args, **kwargs)
+            if self._experts is not None:
+                # the joint fit knows the number of an expert, not the name
+                for text in fig.findobj(lambda artist: hasattr(artist, "set_text")):
+                    text.set_text(_panel.label(text.get_text(), self._experts))
+            return fig, axes
 
         return bound
 
@@ -368,6 +380,7 @@ class Panel:
         joint: Fit | None = None,
         tau: dict[str, float] | None = None,
         eliobj: "Elicit | None" = None,
+        fit_time: float | None = None,
     ) -> None:
         # the Elicit object that fitted the panel
         self.eliobj = eliobj
@@ -377,6 +390,8 @@ class Panel:
         self.fits = fits
         self.joint = joint
         self.tau = tau
+        # seconds of all fits of the panel; None in a file of an earlier version
+        self.fit_time = fit_time
         self._parameters = parameters
         self._hypers = {
             hyp["name"]: hyp
@@ -395,9 +410,11 @@ class Panel:
         return self.fits[expert]
 
     def __repr__(self) -> str:
-        """Show the pool, the spread and the hyperparameters of each expert"""
+        """Show the pool, the time, the spread and the hyperparameters"""
         pool = self.pool if isinstance(self.pool, str | None) else "partial"
         lines = [f"Panel of {len(self.experts)} experts, pool={pool!r}"]
+        if self.fit_time is not None:
+            lines.append(f"Time: {_duration(self.fit_time)}")
         if self.tau is not None:
             spread = ", ".join(f"{name}={v:.3g}" for name, v in self.tau.items())
             lines.append(f"tau: {spread}")
@@ -409,6 +426,17 @@ class Panel:
         )
         lines += ["", "Hyperparameters:", _table(table, "expert")]
         return "\n".join(lines)
+
+    @property
+    def plot(self) -> _Plots:
+        """Return the plots of the joint fit, with the names of the experts"""
+        if self.joint is None:
+            msg = (
+                "A panel without pooling has one fit for each expert. Use for "
+                f"example panel[{self.experts[0]!r}].plot."
+            )
+            raise ValueError(msg)
+        return _Plots(self.joint.eliobj, self.joint.sample, self.experts)
 
     def _index(self, expert: str) -> int:
         if expert not in self.experts:
