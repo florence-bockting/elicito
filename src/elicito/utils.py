@@ -181,14 +181,16 @@ def gumbel_softmax_trick(
     likelihood: Any, upper_thres: int, *, key: Any, temp: float = 1.6
 ) -> Any:
     """
-    Apply softmax-gumble trick
+    Sample smooth counts with the Gumbel-softmax trick
 
-    The softmax-gumbel trick computes a continuous approximation of ypred from
-    a discrete likelihood and thus allows for the computation of gradients for
-    discrete random variables.
+    The trick replaces a sample of a discrete likelihood by a continuous
+    approximation. A gradient can pass through it, so a gradient optimizer
+    can learn the prior.
 
-    Currently, this approach is only implemented for models without upper
-    boundary (e.g., Poisson model).
+    The likelihood is a distribution of counts. It can have an upper bound,
+    such as the Binomial, or none, such as the Poisson. The approximation uses
+    the counts from 0 to ``upper_thres`` only, so it truncates a likelihood
+    without an upper bound.
 
     References
     ----------
@@ -210,24 +212,24 @@ def gumbel_softmax_trick(
         It can have any batch shape, also none for one draw.
 
     upper_thres
-        upper threshold at which the distribution of the outcome variable is
-        truncated. For double-bounded distribution (e.g. Binomial) this is
-        simply the "total count" information. Lower-bounded distribution
-        (e.g. Poisson) must be truncated to create an artificial
-        double-boundedness.
+        Largest count that the approximation uses. No sample exceeds it. For
+        a Binomial, this is the number of trials. For a likelihood without an
+        upper bound, such as the Poisson, choose a count that the outcome
+        rarely exceeds.
 
     key
         JAX PRNG key for the Gumbel noise.
 
     temp
-        temperature hyperparameter of softmax function. A temperature going
-        towards zero yields approximates a categorical distribution, while
-        a temperature >> 0 approximates a continuous distribution.
+        Temperature of the softmax function. Near zero, the samples are close
+        to the counts, but the gradients are noisy. A high temperature gives
+        smoother samples, which usually spread less than the counts and lie
+        closer to the middle of the range.
 
     Returns
     -------
     ypred :
-        continuously approximated ypred from the discrete likelihood.
+        Smooth samples, with the batch shape of ``likelihood``.
 
     """
     counts = jnp.arange(upper_thres + 1, dtype=jnp.float32)
