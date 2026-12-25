@@ -15,139 +15,94 @@
 # %% [markdown]
 # # Use a discrete likelihood
 #
-# This guide shows how to learn a prior for a model with a discrete
-# likelihood, such as a Binomial.
-# With the default optimizer, CMA-ES, the model samples the likelihood directly.
-# If you use a gradient optimizer, such as Adam, the model needs a smooth
-# version of the samples.
+# This guide shows how to learn a prior for a model with a discrete likelihood,
+# such as a Binomial. The optimizer decides how the model samples the counts:
+#
+# | optimizer | how the model samples |
+# | :-- | :-- |
+# | CMA-ES, the default for a parametric prior | directly from the likelihood |
+# | a gradient optimizer, such as Adam | with the Gumbel-softmax trick |
+#
+# A deep prior always needs a gradient optimizer. For a parametric prior, use
+# CMA-ES.
 
 # %% [markdown]
 # ## Imports
 
 # %%
-from functools import partial
 from typing import Any
 
 import jax
 import jax.numpy as jnp
-import numpy as np
 import numpyro.distributions as dist
 import optax
 
 import elicito as el
 
 # %% [markdown]
-# ## The model
+# ## Write the model
 #
-# This guide uses a logistic regression with a Binomial likelihood:
+# This guide uses a logistic regression. The outcome $y$ is the number of
+# successes in 30 trials, at three values of the predictor $X$:
 #
 # $$
 # \begin{align*}
 #     \beta_0 &\sim \text{Normal}(\mu_0, \sigma_0) \\
 #     \beta_1 &\sim \text{Normal}(\mu_1, \sigma_1) \\
 #     p &= \text{sigmoid}(\beta_0 + \beta_1 X) \\
-#     y &\sim \text{Binomial}(N, p)
+#     y &\sim \text{Binomial}(30, p)
 # \end{align*}
 # $$
 #
-# The argument `temp` selects the sampling.
-# With `temp=None`, the model samples the Binomial directly.
-# With a number, it uses `el.utils.gumbel_softmax_trick`, which gives
-# samples with a gradient.
-
+# The model samples the Binomial directly:
 
 # %%
-class Model:
-    """Logistic regression with a Binomial likelihood"""
+X = jnp.array([-1.0, 0.0, 1.0])
+TRIALS = 30
 
-    def __call__(  # noqa: PLR0913
-        self,
-        beta0: Any,
-        beta1: Any,
-        design_matrix: Any,
-        total_count: int,
-        temp: float | None = None,
-        *,
-        key: Any,
-    ) -> dict[str, Any]:
-        """
-        Simulate the outcome at the design points
 
-        Parameters
-        ----------
-        beta0, beta1
-            one draw of the regression coefficients
+def model(beta0: Any, beta1: Any, *, key: Any) -> dict[str, Any]:
+    """Simulate the number of successes for one draw of the parameters"""
+    p = jax.nn.sigmoid(beta0 + beta1 * X)
+    return dict(y=dist.Binomial(TRIALS, probs=p).sample(key))
 
-        design_matrix
-            values of the predictor
 
-        total_count
-            number of trials of the Binomial
+model(beta0=0.0, beta1=0.5, key=jax.random.key(0))
 
-        temp
-            temperature of the Gumbel-softmax trick; ``None`` samples directly
-
-        key
-            JAX random key of this draw
-
-        Returns
-        -------
-        :
-            dictionary with the model outputs
-        """
-        # linear predictor, one value for each design point
-        epred = beta0 + beta1 * design_matrix
-        likelihood = dist.Binomial(total_count=total_count, probs=jax.nn.sigmoid(epred))
-        if temp is None:
-            ypred = likelihood.sample(key).astype(jnp.float32)
-        else:
-            ypred = el.utils.gumbel_softmax_trick(
-                likelihood, total_count, key=key, temp=temp
-            )
-        return dict(y_X0=ypred[0], y_X1=ypred[1], y_X2=ypred[2])
-
+# %% [markdown]
+# ## Get the expert data
+#
+# We ask the expert for five quantiles of the number of successes, at each
+# value of the predictor. The answers are counts:
 
 # %%
-X = np.arange(200, dtype=np.float32)
-X = (X - X.mean()) / X.std()
-design_matrix = jnp.asarray(np.percentile(X, [25, 50, 75]), dtype=jnp.float32)
-
 parameters = {
     "beta0": el.prior(dist.Normal, loc="mu0", scale="sigma0"),
     "beta1": el.prior(dist.Normal, loc="mu1", scale="sigma1"),
 }
 targets = [
-    el.quantiles(f"y_X{i}", probs=(0.05, 0.25, 0.50, 0.75, 0.95)) for i in range(3)
+    el.quantiles(f"y_X{i}", output="y", select=i, probs=(0.05, 0.25, 0.50, 0.75, 0.95))
+    for i in range(3)
 ]
-
-# %% [markdown]
-# The answers come from an oracle with
-# $\beta_0 \sim \text{Normal}(0.1, 0.4)$ and
-# $\beta_1 \sim \text{Normal}(0.2, 0.2)$.
-
-# %%
-expert = el.expert.simulator(
-    ground_truth={
-        "beta0": dist.Normal(loc=0.1, scale=0.4),
-        "beta1": dist.Normal(loc=0.2, scale=0.2),
-    },
-    num_samples=10_000,
-)
+expert_data = {
+    "y_X0": [7, 11, 14, 17, 21],
+    "y_X1": [9, 13, 16, 18, 22],
+    "y_X2": [10, 14, 17, 20, 23],
+}
 
 # %% [markdown]
 # ## Fit with CMA-ES
 #
-# Sample the likelihood directly: keep `temp=None`.
+# CMA-ES needs no gradient, so the model needs no change. The fit takes about
+# two minutes:
 
 # %%
-model = partial(Model(), design_matrix=design_matrix, total_count=30)
-
 eliobj = el.Elicit(model, targets, parameters, epochs=300, verbose=False)
-fit = eliobj.fit(expert)
+fit = eliobj.fit(expert_data)
 fit
 
 # %% [markdown]
-# Check that the learned priors reproduce the answers.
+# Compare the quantiles of the learned prior with the answers of the expert:
 
 # %%
 fit.plot.elicits(cols=3, figsize=(6, 2))
@@ -155,18 +110,64 @@ fit.plot.elicits(cols=3, figsize=(6, 2))
 # %% [markdown]
 # ## Fit with a gradient optimizer
 #
-# A gradient cannot pass through a discrete sample.
-# If you use Adam, set `temp` to use the Gumbel-softmax trick
-# ([Jang et al., 2016](https://doi.org/10.48550/arXiv.1611.01144)).
-# A small `temp` gives samples near the integers, but noisy gradients.
+# A gradient cannot pass through a discrete sample. The Gumbel-softmax trick
+# ([Jang et al., 2016](https://doi.org/10.48550/arXiv.1611.01144)) replaces the
+# counts by smooth samples, which have a gradient.
 #
-# Adam also needs an initializer.
-# [Choose an initialization method][choose-an-initialization-method]
-# helps you to pick one.
+# ### Choose the temperature
+#
+# The temperature `temp` sets how smooth the samples are. A high temperature
+# also makes their spread too small. Compare the standard deviations before you
+# choose a value:
 
 # %%
-model_smooth = partial(Model(), design_matrix=design_matrix, total_count=30, temp=1.6)
+likelihood = dist.Binomial(TRIALS, probs=0.5)
+keys = jax.random.split(jax.random.key(0), 10_000)
 
+print(f"Binomial:   sd = {jnp.sqrt(likelihood.variance):.2f}")
+for temp in (1.6, 0.5, 0.1):
+    smooth = jax.vmap(
+        lambda key: el.utils.gumbel_softmax_trick(
+            likelihood, TRIALS, key=key, temp=temp
+        )
+    )(keys)
+    print(f"temp = {temp}: sd = {smooth.std():.2f}")
+
+# %% [markdown]
+# > **Warning:** if the temperature is too high, the learned prior is too wide.
+# > The smooth samples spread less than the counts of the expert, and the prior
+# > makes up for the difference.
+#
+# A low temperature makes the gradients noisier. We use `temp=0.1`.
+#
+# ### Change the model
+#
+# Replace `sample()` by `el.utils.gumbel_softmax_trick`. Its second argument is
+# the largest possible count:
+
+
+# %%
+def model_smooth(beta0: Any, beta1: Any, *, key: Any) -> dict[str, Any]:
+    """Simulate a smooth number of successes for one draw of the parameters"""
+    p = jax.nn.sigmoid(beta0 + beta1 * X)
+    y = el.utils.gumbel_softmax_trick(
+        dist.Binomial(TRIALS, probs=p), TRIALS, key=key, temp=0.1
+    )
+    return dict(y=y)
+
+
+model_smooth(beta0=0.0, beta1=0.5, key=jax.random.key(0))
+
+# %% [markdown]
+# A Poisson has no largest count. Choose one that the outcome rarely exceeds.
+#
+# ### Fit the model
+#
+# Adam also needs an initializer.
+# [Choose an initialization method][choose-an-initialization-method] helps you
+# to pick one.
+
+# %%
 eliobj_adam = el.Elicit(
     model_smooth,
     targets,
@@ -180,13 +181,22 @@ eliobj_adam = el.Elicit(
     epochs=300,
     verbose=False,
 )
-fit_adam = eliobj_adam.fit(expert)
+fit_adam = eliobj_adam.fit(expert_data)
 fit_adam
-
-# %% [markdown]
-# The oracle simulates its answers with the same model.
-# Here the answers are therefore smooth too, and they differ from the CMA-ES fit.
-# The answers of a real expert stay the same for both fits.
 
 # %%
 fit_adam.plot.elicits(cols=3, figsize=(6, 2))
+
+# %% [markdown]
+# ## Compare the two fits
+#
+# Both fits use the same answers, so you can compare the learned priors:
+
+# %%
+print("CMA-ES:", fit.hyperparameters())
+print("Adam:  ", fit_adam.hyperparameters())
+
+# %% [markdown]
+# The two priors are close, but not identical. Another seed also changes the
+# learned scales by a few hundredths. To see how much your result depends on the
+# seed, give more than one, for example `seeds=(0, 1, 2)`.

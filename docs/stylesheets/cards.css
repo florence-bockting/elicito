@@ -1,4 +1,5 @@
-/* Cards with a picture on top; a click anywhere on the card opens its link */
+/* A click anywhere on the card opens its link */
+.md-typeset .link-cards > ul > li,
 .md-typeset .picture-cards > ul > li {
   position: relative;
   overflow: hidden;
@@ -42,6 +43,7 @@
   }
 }
 
+.md-typeset .link-cards a::after,
 .md-typeset .picture-cards a::after {
   position: absolute;
   inset: 0;
