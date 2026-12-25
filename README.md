@@ -54,15 +54,25 @@ researchers who develop and compare elicitation methods.
 <!--- --8<-- [start:installation] -->
 ### For users
 
-`elicito` needs Python 3.12 or 3.13. We recommend `pip`:
+`elicito` needs Python 3.12 or 3.13.
+
+**Install the development version for now.** This page and the latest documentation
+describe the development version, which uses JAX. Releases up to 0.9.0 use
+TensorFlow, and their interface is different.
+
+```sh
+pip install "elicito[full] @ git+https://github.com/florence-bockting/elicito"
+```
+
+This also installs the dependencies, mainly JAX, NumPyro, Equinox, Optax, `cma`
+and xarray. The full list is in
+[`pyproject.toml`](https://github.com/florence-bockting/elicito/blob/main/pyproject.toml).
+
+To install the latest release instead, run:
 
 ```sh
 pip install elicito
 ```
-
-This also installs the required dependencies, mainly JAX, NumPyro, Equinox,
-Optax, `cma` and xarray. The full list is in
-[`pyproject.toml`](https://github.com/florence-bockting/elicito/blob/main/pyproject.toml).
 
 Some features need optional dependencies:
 
@@ -78,15 +88,6 @@ The version on conda-forge can be older than the version on PyPI.
 
 ```sh
 conda install conda-forge::elicito
-```
-
-**Development version.** Releases up to 0.9.0 use TensorFlow.
-The development version uses JAX, and its interface is different.
-This page and the latest documentation describe the development version.
-To install it, run:
-
-```sh
-pip install "elicito[full] @ git+https://github.com/florence-bockting/elicito"
 ```
 
 ### For developers
