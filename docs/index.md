@@ -1,4 +1,3 @@
----8<--- "README.md:description"
 # `elicito`: A Python package for expert prior elicitation
 
 **elicito** supports the implementation of expert prior elicitation methods.

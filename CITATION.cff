@@ -1,11 +1,10 @@
-# This CITATION.cff file was generated with cffinit.
-# Visit https://bit.ly/cffinit to generate yours today!
-
+# The version is not listed here, because the release workflow does not update it.
+# The DOI covers all versions. Each release has its own DOI on Zenodo.
 cff-version: 1.2.0
-title: elicito - A tool for expert prior elicitation
+title: 'elicito: A Python package for expert prior elicitation'
 message: >-
-  If you use this software, please cite it using the
-  metadata from this file.
+  If you use this software, please cite the software paper
+  in "preferred-citation", and the paper of the method that you use.
 type: software
 authors:
   - given-names: Florence
@@ -18,23 +17,82 @@ authors:
     email: paul.buerkner@gmail.com
     affiliation: TU Dortmund University
     orcid: 'https://orcid.org/0000-0001-5765-8995'
+doi: 10.5281/zenodo.15241852
 repository-code: 'https://github.com/florence-bockting/elicito'
+repository-artifact: 'https://pypi.org/project/elicito/'
 url: 'https://elicito.readthedocs.io/en/latest/'
 abstract: >-
-  A key challenge in Bayesian statistics is the
-  specification of prior distributions for the model
-  parameter. We focus in our work on the specification of
-  prior distributions corresponding to expert knowledge. We
-  develop a method that aims at learning prior distribution
-  for the model parameter given expert knowledge about the
-  outcome variable or other familiar quantities for a domain
-  expert.
+  elicito is a Python package that learns prior distributions
+  for Bayesian models from expert knowledge. The expert
+  answers questions about quantities they know, such as the
+  outcome of a study. elicito simulates the same quantities
+  from the model and adjusts the prior until they match the
+  answers of the expert. The package supports parametric
+  priors and non-parametric joint priors.
 keywords:
+  - Bayesian statistics
   - expert knowledge elicitation
   - prior elicitation
-  - sgd
-  - normalizing-flow
   - prior distribution
-  - Bayesian Statistics
+  - simulation-based methods
+  - normalizing flows
+  - Python
 license: Apache-2.0
-version: 0.4.0
+preferred-citation:
+  type: article
+  title: 'elicito: A Python Package for Expert Prior Elicitation'
+  authors:
+    - given-names: Florence
+      family-names: Bockting
+      orcid: 'https://orcid.org/0000-0003-0924-6413'
+    - given-names: Paul-Christian
+      family-names: Bürkner
+      orcid: 'https://orcid.org/0000-0001-5765-8995'
+  journal: 'arXiv preprint arXiv:2506.16830'
+  year: 2025
+  month: 6
+  doi: 10.48550/arXiv.2506.16830
+  url: 'https://arxiv.org/abs/2506.16830'
+references:
+  - type: article
+    title: >-
+      Simulation-based prior knowledge elicitation for
+      parametric Bayesian models
+    authors:
+      - given-names: Florence
+        family-names: Bockting
+        orcid: 'https://orcid.org/0000-0003-0924-6413'
+      - given-names: Stefan T.
+        family-names: Radev
+        orcid: 'https://orcid.org/0000-0002-6702-9559'
+      - given-names: Paul-Christian
+        family-names: Bürkner
+        orcid: 'https://orcid.org/0000-0001-5765-8995'
+    journal: Scientific Reports
+    year: 2024
+    volume: 14
+    issue: 1
+    start: 17330
+    doi: 10.1038/s41598-024-68090-7
+    notes: The method for parametric priors
+  - type: article
+    title: >-
+      Expert-elicitation method for non-parametric joint
+      priors using normalizing flows
+    authors:
+      - given-names: Florence
+        family-names: Bockting
+        orcid: 'https://orcid.org/0000-0003-0924-6413'
+      - given-names: Stefan T.
+        family-names: Radev
+        orcid: 'https://orcid.org/0000-0002-6702-9559'
+      - given-names: Paul-Christian
+        family-names: Bürkner
+        orcid: 'https://orcid.org/0000-0001-5765-8995'
+    journal: Statistics and Computing
+    year: 2025
+    volume: 35
+    issue: 5
+    start: 132
+    doi: 10.1007/s11222-025-10665-z
+    notes: The method for non-parametric joint priors
