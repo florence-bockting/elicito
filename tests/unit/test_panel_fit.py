@@ -232,6 +232,20 @@ def test_the_plots_of_complete_pooling_name_the_experts(complete_panel, close_fi
     assert _titles(axes) == ["y, expert 1", "y, expert 2"]
 
 
+def test_the_loss_plot_drops_a_legend_with_repeated_colours(
+    partial_panel, close_figures
+):
+    _, axes = partial_panel.plot.loss()
+    labels = [text.get_text() for text in axes[1].get_legend().get_texts()]
+    assert labels == ["y, expert 1", "y, expert 2"]
+
+    experts = {f"expert {e}": EXPERTS["expert 1"] for e in range(11)}
+    eliobj = _eliobj(pool="complete")
+    eliobj.update(epochs=2)
+    _, axes = eliobj.fit(experts).plot.loss()
+    assert axes[1].get_legend() is None
+
+
 def test_an_unpooled_panel_has_no_joint_plot(unpooled_panel):
     with pytest.raises(ValueError, match=r"panel\['expert 1'\]\.plot"):
         unpooled_panel.plot
