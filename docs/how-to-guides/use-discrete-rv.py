@@ -105,7 +105,7 @@ fit
 # Compare the quantiles of the learned prior with the answers of the expert:
 
 # %%
-fit.plot.elicits(cols=3, figsize=(6, 2))
+fit.plot.elicits(cols=3, figsize=(6, 2));
 
 # %% [markdown]
 # ## Fit with a gradient optimizer
@@ -185,7 +185,7 @@ fit_adam = eliobj_adam.fit(expert_data)
 fit_adam
 
 # %%
-fit_adam.plot.elicits(cols=3, figsize=(6, 2))
+fit_adam.plot.elicits(cols=3, figsize=(6, 2));
 
 # %% [markdown]
 # ## Compare the two fits
