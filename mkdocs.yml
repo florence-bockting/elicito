@@ -111,6 +111,9 @@ plugins:
 markdown_extensions:
   # https://squidfunk.github.io/mkdocs-material/setup/extensions/python-markdown/#attribute-lists
   - attr_list
+  # Markdown inside HTML, for the grid cards
+  # https://squidfunk.github.io/mkdocs-material/reference/grids/
+  - md_in_html
   - footnotes
   # https://squidfunk.github.io/mkdocs-material/reference/math/#katex-mkdocsyml
   - pymdownx.arithmatex:
@@ -152,6 +155,7 @@ extra_css:
   - https://unpkg.com/katex@0/dist/katex.min.css
   - stylesheets/xarray.css
   - stylesheets/notebook.css
+  - stylesheets/cards.css
 
 watch:
   - README.md
