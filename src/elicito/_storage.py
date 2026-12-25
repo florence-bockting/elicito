@@ -188,7 +188,12 @@ def describe(eliobj: Any) -> dict[str, Any]:
     if hasattr(eliobj, "panel"):
         panel = eliobj.panel
         info["panel"] = plain(
-            dict(experts=panel.experts, pool=panel.pool, tau=panel.tau)
+            dict(
+                experts=panel.experts,
+                pool=panel.pool,
+                tau=panel.tau,
+                fit_time=panel.fit_time,
+            )
         )
     return info
 

@@ -266,7 +266,9 @@ def loss(
                 lw=2,
                 alpha=0.5,
             )
-    axes[1].legend(fontsize="small", handlelength=0.4, frameon=False)
+    # C0 to C9 repeat after ten components, so a longer legend is ambiguous
+    if len(names_losses) <= 10:  # noqa: PLR2004
+        axes[1].legend(fontsize="small", handlelength=0.4, frameon=False)
     [
         axes[i].set_title(t, fontsize="small")
         for i, t in enumerate(["total loss", in_title + "individual losses"])
