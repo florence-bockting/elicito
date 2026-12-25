@@ -180,6 +180,9 @@ eliobj = el.Elicit(Regression(X), targets, parameters)
 # | The model must take the argument 'key' | add `key` to the arguments |
 # | The model arguments [...] match no parameter | set them with `partial` |
 # | The parameters [...] match no model argument | add them to the model |
+# | A parameter cannot be named 'key' | rename the parameter |
+# | The model takes the argument 'seed' | name it `key` |
+# | The model arguments [...] are positional-only | remove the `/` from the signature |
 #
 # For example, `regression` needs `X`, and nothing sets it:
 

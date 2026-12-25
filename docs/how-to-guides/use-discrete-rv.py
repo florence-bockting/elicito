@@ -159,7 +159,8 @@ def model_smooth(beta0: Any, beta1: Any, *, key: Any) -> dict[str, Any]:
 model_smooth(beta0=0.0, beta1=0.5, key=jax.random.key(0))
 
 # %% [markdown]
-# A Poisson has no largest count. Choose one that the outcome rarely exceeds.
+# A Poisson has no largest count. Choose one that the outcome rarely exceeds,
+# because the smooth samples never exceed it.
 #
 # ### Fit the model
 #

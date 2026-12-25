@@ -187,9 +187,10 @@ def gumbel_softmax_trick(
     approximation. A gradient can pass through it, so a gradient optimizer
     can learn the prior.
 
-    The likelihood is a distribution of counts, from 0 to ``upper_thres``. It
-    can have an upper bound, such as the Binomial, or none, such as the
-    Poisson.
+    The likelihood is a distribution of counts. It can have an upper bound,
+    such as the Binomial, or none, such as the Poisson. The approximation uses
+    the counts from 0 to ``upper_thres`` only, so it truncates a likelihood
+    without an upper bound.
 
     References
     ----------
@@ -211,9 +212,10 @@ def gumbel_softmax_trick(
         It can have any batch shape, also none for one draw.
 
     upper_thres
-        Largest count. For a likelihood with an upper bound, such as the
-        Binomial, this is the number of trials. For a likelihood without one,
-        such as the Poisson, choose a count that the outcome rarely exceeds.
+        Largest count that the approximation uses. No sample exceeds it. For
+        a Binomial, this is the number of trials. For a likelihood without an
+        upper bound, such as the Poisson, choose a count that the outcome
+        rarely exceeds.
 
     key
         JAX PRNG key for the Gumbel noise.
@@ -221,7 +223,8 @@ def gumbel_softmax_trick(
     temp
         Temperature of the softmax function. Near zero, the samples are close
         to the counts, but the gradients are noisy. A high temperature gives
-        smoother samples, which spread less than the counts.
+        smoother samples, which usually spread less than the counts and lie
+        closer to the middle of the range.
 
     Returns
     -------
