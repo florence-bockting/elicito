@@ -147,3 +147,12 @@ def test_the_model_of_an_expert_runs_under_vmap():
 def test_answers_are_flattened():
     out = _panel.answers([{"y": [1.0]}, {"y": [2.0]}])
     assert out == {"y__e0": [1.0], "y__e1": [2.0]}
+
+
+def test_a_label_names_the_expert():
+    experts = ["Ada", "Ben"]
+
+    assert _panel.label("y_X0__e1", experts) == "y_X0, Ben"
+    assert _panel.label("total loss", experts) == "total loss"
+    # not a suffix of this panel
+    assert _panel.label("y__e2", experts) == "y__e2"

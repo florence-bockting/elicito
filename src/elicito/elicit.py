@@ -550,7 +550,10 @@ class Elicit:
             for answers in experts.values():
                 _checks.check_expert(_expert(answers), self.targets, self.parameters)
             self._delete_results(overwrite)
+            start = time.perf_counter()
             self.panel = self._fit_panel(experts)
+            # wall time of all fits: one per expert, or the stages of the pool
+            self.panel.fit_time = time.perf_counter() - start
             return self.panel
         if self.settings["pool"] is not None:
             warnings.warn(
@@ -1288,7 +1291,9 @@ def load(file: str, eliobj: Elicit) -> "Elicit | Fit | Panel":
         )
     loaded = type(eliobj)(**{**eliobj._inputs(), **saved})
     if "panel" in info:
-        return _load_panel(loaded, data, info["panel"])
+        panel = _load_panel(loaded, data, info["panel"])
+        panel.fit_time = info["panel"].get("fit_time")
+        return panel
     if info["fitted"]:
         return Fit(_attach(loaded, data))
     return loaded

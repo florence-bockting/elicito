@@ -193,6 +193,50 @@ def test_the_panel_prints_a_row_for_the_panel_and_each_expert(partial_panel):
         assert row in text
 
 
+def test_the_panel_shows_the_time_of_all_its_fits():
+    eliobj = _eliobj(pool=el.partial(over=["mu0"]))
+    eliobj.update(epochs=2)
+    panel = eliobj.fit(EXPERTS)
+
+    # two stages: the joint fit is only the second one
+    assert panel.fit_time > panel.joint.results.attrs["fit_time"]
+    panel.fit_time = 125.4
+    assert repr(panel).splitlines()[1] == "Time: 2 min 5 s"
+    # a file of an earlier version has no time
+    panel.fit_time = None
+    assert "Time:" not in repr(panel)
+
+
+@pytest.fixture
+def close_figures():
+    matplotlib = pytest.importorskip("matplotlib")
+    matplotlib.use("Agg")
+    yield
+    pytest.importorskip("matplotlib.pyplot").close("all")
+
+
+def _titles(axes):
+    return [ax.get_title() for ax in axes]
+
+
+def test_the_plots_of_a_panel_name_the_experts(partial_panel, close_figures):
+    _, axes = partial_panel.plot.elicits()
+    assert _titles(axes) == ["y, expert 1", "y, expert 2"]
+
+    _, axes = partial_panel.plot.prior_marginals()
+    assert _titles(axes) == ["beta0, expert 1", "beta0, expert 2"]
+
+
+def test_the_plots_of_complete_pooling_name_the_experts(complete_panel, close_figures):
+    _, axes = complete_panel.plot.elicits()
+    assert _titles(axes) == ["y, expert 1", "y, expert 2"]
+
+
+def test_an_unpooled_panel_has_no_joint_plot(unpooled_panel):
+    with pytest.raises(ValueError, match=r"panel\['expert 1'\]\.plot"):
+        unpooled_panel.plot
+
+
 POOLS = {
     "partial_panel": el.partial(over=["mu0"], tau=1.0),
     "complete_panel": "complete",
@@ -212,6 +256,7 @@ def test_a_saved_panel_loads_with_the_same_values(request, monkeypatch, tmp_path
     assert loaded.eliobj is not None
     assert loaded.experts == panel.experts
     assert loaded.tau == panel.tau
+    assert loaded.fit_time == panel.fit_time
     for expert in panel.experts:
         assert loaded.hyperparameters(expert) == panel.hyperparameters(expert)
     assert repr(loaded) == repr(panel)
