@@ -13,14 +13,15 @@ A Bayesian model needs a prior for each parameter. Experts often know much about
 the outcome, but little about the parameters of a statistical model. `elicito`
 connects the two by simulation:
 
-1. **Model:** you write the generative model, and choose the families of the priors.
+1. **Model:** you write the generative model. Then you choose a family for each prior, or
+   a normalizing flow for a joint prior.
 2. **Questions:** you choose what to ask the expert, for example quantiles of the outcome.
 3. **Simulation:** `elicito` draws parameters from the prior, simulates the outcome,
    and computes the same quantities.
 4. **Comparison:** a loss function measures the difference between the simulated
    quantities and the answers of the expert.
-5. **Optimization:** `elicito` adjusts the hyperparameters of the prior until the
-   difference is small.
+5. **Optimization:** `elicito` adjusts the prior until the difference is small. It changes
+   the hyperparameters of the prior families, or the weights of the flow.
 
 ![Workflow of elicito, from the generative model to the learned prior](graphics/conceptual-workflow.png)
 
@@ -31,7 +32,7 @@ answers of the expert and learns the prior.
 
 | argument of `Elicit` | what it sets |
 | :-- | :-- |
-| `model` | the generative model: a function that takes one draw of the parameters, or a PyMC model |
+| `model` | the generative model: a function that takes one draw of the parameters and a random `key`, or a PyMC model |
 | `targets` | the questions to the expert, for example `el.quantiles`, with their loss and weight |
 | `parameters` | the parameters and their prior families; optional for a PyMC model |
 | `network` | a normalizing flow, to learn a joint prior without a prior family |

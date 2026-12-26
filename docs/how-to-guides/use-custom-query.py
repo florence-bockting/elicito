@@ -52,18 +52,20 @@ parameters = {"mu": el.prior(dist.Normal, loc="mu0", scale="sigma0")}
 #
 # The statistic is a function of the simulated outcomes:
 
-
 # %%
+THRESHOLD = 10.0
+
+
 def prob_above_10(y: Any) -> Any:
     """Return the share of simulated outcomes that are larger than 10"""
-    return jnp.mean(y > 10.0, axis=1)
+    return jnp.mean(y > THRESHOLD, axis=1)
 
 
 # %% [markdown]
 # Follow these rules:
 #
-# - **Argument:** the function receives the model output by name. Here, `y`
-#   receives the model output `y`.
+# - **Argument:** the function receives the values of a target by the name of the
+#   target. Here, `y` is the name of the target in the next section.
 # - **Shape of the argument:** `y` has the shape `(B, num_samples)`. The function
 #   gets all draws at once, not one draw as the model does.
 # - **Return value:** return one number for each of the `B` batches, or one row of
@@ -74,9 +76,9 @@ def prob_above_10(y: Any) -> Any:
 #
 # ## Use the statistic in a target
 #
-# The first argument of `el.custom` is the name of the model output. It is also
-# the key of the expert's answer. There is no default loss, so give one with
-# `loss`.
+# The first argument of `el.custom` is the name of the target. It must also be the
+# name of a model output, here `y`. The expert's answer uses the same name as its
+# key. There is no default loss, so give one with `loss`.
 #
 # One probability cannot fix two hyperparameters. We therefore also ask for the
 # quartiles of $y$. This target needs another name, so `output` names the model
