@@ -19,7 +19,7 @@ See https://oprypin.github.io/mkdocs-literate-nav/
     - [Speed up the training on the CPU](how-to-guides/speed-up-training-on-the-cpu.md)
     - [Save and load the eliobj](how-to-guides/save-and-load-eliobj.ipynb)
 - [Case studies](case-studies/index.md)
-    - [The human growth model](case-studies/human-growth.ipynb)
+    - [How boys grow (human growth model)](case-studies/human-growth.ipynb)
     - [Memory retention](case-studies/memory-retention.ipynb)
     - [Signal detection theory](case-studies/signal-detection-theory.ipynb)
     - [Psychophysical functions](case-studies/psychophysical-functions.ipynb)

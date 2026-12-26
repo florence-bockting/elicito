@@ -7,786 +7,545 @@
 #       format_version: '1.3'
 #       jupytext_version: 1.16.6
 #   kernelspec:
-#     display_name: Python 3 (ipykernel)
+#     display_name: .venv
 #     language: python
 #     name: python3
 # ---
 
 # %% [markdown]
-# # The human growth model
+# # How boys grow: ask about heights, not about parameters
 #
-# We apply `elicito` to the Preece-Baines growth model of
-# Hartmann et al. (2020, PMLR 124).
+# How tall is a boy at each age? A growth curve answers this with five parameters, but
+# most people cannot say anything about these parameters. We show what happens if we ask
+# for them anyway. Then we ask about heights, and show why the expert must see the whole
+# curve that a prior predicts.
+#
+# - **Model:** the growth curve of Preece & Baines (1978), in JAX
+# - **Before you start:**
+#   [Getting started with parametric priors][getting-started-with-parametric-priors]
+# - **Run time:** about one minute
 
-# %% [markdown]
-# ## Imports
-
-# %%
+# %% tags=["hide"]
 import os
 
-os.environ["TF_ENABLE_ONEDNN_OPTS"] = "0"
+# mkdocs runs the notebook in the repository root; the data are next to it
+if os.path.isdir("docs/case-studies"):
+    os.chdir("docs/case-studies")
 
-from functools import partial
+# %%
 from typing import Any
 
+import jax
+import jax.numpy as jnp
+import matplotlib.pyplot as plt
 import numpy as np
-import tensorflow as tf
-import tensorflow_probability as tfp
+import numpyro.distributions as dist
 
 import elicito as el
 
-tfd = tfp.distributions
-
-# %% [markdown]
-# ## The oracle table
-#
-# The raw elicited thresholds are not published. Each table gives only the
-# resulting prior, as $E[\cdot]$ and $V(\cdot)$ per parameter. We treat the
-# printed *predictive* prior as the oracle.
-#
-# Seven variances are censored: five for $s_0$, one for $h_1$ and one for
-# $s_1$. Half the bound is the obvious substitute, but it fails for $s_0$. The
-# bound of user 1 equals the mean of $s_0$. Half of it gives a standard
-# deviation of 0.22, more than twice the mean, and such a prior puts a large
-# part of its mass on a curve with a **negative** stature at birth. The 10%
-# quantile of the simulated stature at age 0 is then $-311$ cm.
-#
-# So we take the smaller of two values: half the bound, and the variance of a
-# standard deviation of a quarter of the mean. The result stays below every
-# printed bound, and every simulated stature is positive.
-#
-# | user | parameter | mean | printed | half the bound | our substitute |
-# | :-- | :-- | --: | --: | --: | --: |
-# | 1 | $s_0$ | 0.1 | < 0.1 | 0.05 | 0.000625 |
-# | 2 | $s_0$ | 0.04 | < 0.01 | 0.005 | 0.0001 |
-# | 3 | $s_0$ | 0.07 | < 0.001 | 0.0005 | 0.00030625 |
-# | 4 | $h_1$ | 174.5 | < 0.01 | 0.005 | 0.005 |
-# | 4 | $s_0$ | 0.1 | < 0.01 | 0.005 | 0.000625 |
-# | 5 | $s_0$ | 0.1 | < 0.01 | 0.005 | 0.000625 |
-# | 5 | $s_1$ | 3.4 | < 0.01 | 0.005 | 0.005 |
-#
-# The table is stated in the parameters $\delta_h$ and $\delta_s$ of the next
-# section, not in $h_1$ and $s_1$. Under independence, $E[\delta] = E[h_1] -
-# E[h_0]$ and $V(\delta) = V(h_1) + V(h_0)$.
-
-# %%
-# user 1: Table 1 of Hartmann et al. (2020)
-# users 2 to 5: Tables 1 to 4 of the supplement
-PREDICTIVE_PRIOR = {
-    # parameter: (mean, variance) per user
-    # the order must match the unpacking in GrowthModel.__call__
-    "hts": [(162.8, 4.2), (153.73, 1.6), (148.8, 1.86), (162.8, 0.02), (162.6, 0.85)],
-    # user 4: the printed variance of h1 is censored; see the text above
-    "dh": [(11.7, 5.0), (38.01, 5.92), (28.34, 5.54), (11.7, 0.025), (11.8, 1.76)],
-    "ts": [(13.4, 0.01), (15.9, 0.7), (11.31, 0.21), (14.7, 0.9), (14.6, 0.02)],
-    # the printed variance of s0 is censored; see the text above
-    "s0": [
-        (0.1, 0.000625),
-        (0.04, 0.0001),
-        (0.07, 0.00030625),
-        (0.1, 0.000625),
-        (0.1, 0.000625),
-    ],
-    # user 5: the printed variance of s1 is censored as well
-    "ds": [
-        (3.2, 0.26),
-        (1.96, 4.3001),
-        (4.47, 37.83030625),
-        (1.5, 1.700625),
-        (3.3, 0.005625),
-    ],
-    "b": [(15.79, 12.9), (61.4, 111.4), (18.4, 12.5), (14.5, 14.3), (17.8, 17.8)],
-}
+# %% tags=["hide"]
+# colours of the figures: one fixed colour for each entity
+BLUE, ORANGE, GREY = "#2a78d6", "#eb6834", "#8a8984"
+SEED_COLORS = ("#2a78d6", "#eb6834", "#3a9a5b")
+plt.rcParams.update(
+    {
+        "axes.spines.top": False,
+        "axes.spines.right": False,
+        "axes.grid": True,
+        "grid.color": "#e6e5e1",
+        "grid.linewidth": 0.6,
+        "axes.axisbelow": True,
+        "axes.titlesize": "medium",
+        "legend.frameon": False,
+    }
+)
 
 # %% [markdown]
 # ## The model
 #
-# The growth curve is equation 25 of the supplement:
+# Children grow more slowly from year to year, until the growth spurt of the teenage
+# years. After the spurt, growth stops. Preece & Baines (1978) describe the height $h$
+# at age $t$ with one curve:
 #
-# $$
-# h(t; \theta) = h_1 - \frac{2 (h_1 - h_0)}
-# {\exp[s_0 (t - t_s)] + \exp[s_1 (t - t_s)]}
-# $$
+# $$h(t) = h_1 - \frac{2\,(h_1 - h_*)}{e^{s_0 (t - t_*)} + e^{s_1 (t - t_*)}}$$
 #
-# The model needs $0 < h_0 < h_1$ and $0 < s_0 < s_1$, to identify it and to
-# keep it physically plausible. We follow Manderson and Goudie (2026) and
-# learn the differences
-#
-# $$
-# \delta_h = h_1 - h_0, \qquad \delta_s = s_1 - s_0
-# $$
-#
-# instead. Then $h_0$, $\delta_h$, $s_0$ and $\delta_s$ share one positivity
-# constraint, and a LogNormal prior satisfies it.
-#
-# The model learns six parameters, in this order:
-#
-# - $h_{t_s}$ (`hts`), the stature at $t_s$, in cm. The curve passes through
-#   this point, so it fixes the height at the turn.
-# - $\delta_h$ (`dh`), the growth that is left after $t_s$, in cm. The adult
-#   height is $h_1 = h_{t_s} + \delta_h$.
-# - $t_s$ (`ts`), the age at peak growth velocity, in years. It shifts the
-#   curve along the age axis.
-# - $s_0$ (`s0`), the slow rate constant, in 1/year. Its term dominates the
-#   denominator before $t_s$, so $s_0$ sets the childhood growth rate.
-# - $\delta_s$ (`ds`), the extra rate of the second constant, in 1/year, with
-#   $s_1 = s_0 + \delta_s$. The $s_1$ term dominates after $t_s$. A large
-#   $\delta_s$ gives a short and sharp adolescent spurt.
-# - $b$ (`b`), the shape of the Weibull likelihood. It sets the spread of one
-#   stature around its mean, and a large $b$ gives a small spread. The
-#   coefficient of variation is 7.8% at the oracle mean $b = 15.8$ of user 1.
-#
-# The remedy is not a proof. Manderson and Goudie note that the denominator
-# can still be very small, which gives a negative height.
-#
-# They also constrain $t_s$ to the range of the observed ages. We follow them.
-# $t_s$ has a Normal prior truncated to $[0, T]$, where $T$ is the oldest
-# queried age. Its location is bounded to the same range, so the unconstrained
-# hyperparameter is a logit and $T \cdot \mathrm{sigmoid}$ maps it back.
-#
-# The bound is still not enough. Measured on 51200 draws from the true prior
-# of user 1, the mean height at age 0 was negative for 4.5% of them. So the
-# model passes the predicted mean through a softplus. Above 20 cm a softplus
-# is the identity to within $10^{-9}$, and a height is positive by
-# construction.
-#
-# The expert sees the stature at four ages.
+# - **Adult height** $h_1$, in cm.
+# - **Turning point:** at the age $t_*$ (`ts`), the boy has the height $h_*$ (`hts`).
+#   This is close to the growth spurt.
+# - **Growth rates** $s_0$ (`s0`) and $s_1$: the first one controls the growth in
+#   childhood, the second one the growth in the spurt.
+
 
 # %%
-AGES = tf.constant([0.0, 2.5, 10.0, 17.5])
-T_MAX = float(AGES[-1])
+def height(age: Any, hts: Any, dh: Any, ts: Any, s0: Any, ds: Any) -> Any:  # noqa: PLR0913
+    """Compute the height in cm; dh = h1 - hts, and ds = s1 - s0"""
+    slow, fast = s0 * (age - ts), (s0 + ds) * (age - ts)
+    return hts + dh - 2 * dh * jnp.exp(-jnp.logaddexp(slow, fast))
 
 
-def bounded_ts(loc: Any, scale: Any) -> Any:
-    """
-    Build the prior of the age at peak velocity
+# %% tags=["remove_input"]
+example = dict(hts=163.0, dh=11.7, ts=14.6, s0=0.1, ds=1.1)
+ages = np.linspace(2, 20, 200)
 
-    A Normal truncated to the range of the queried ages.
-
-    Parameters
-    ----------
-    loc, scale
-        location and scale of the untruncated Normal
-
-    Returns
-    -------
-    :
-        truncated Normal on ``[0, T_MAX]``
-    """
-    return tfd.TruncatedNormal(loc=loc, scale=scale, low=0.0, high=T_MAX)
-
-
-class GrowthModel:
-    """
-    Preece-Baines generative model
-    """
-
-    # `elicito` calls this inside a compiled forward pass. AutoGraph would
-    # then rewrite the body, and it finds the body by file and line. A cell
-    # of a notebook has no source file in a worker process of
-    # the parallel `seeds`, so AutoGraph rewrites the wrong function there.
-    # This model has no Python branch to rewrite, so we switch it off.
-    @tf.autograph.experimental.do_not_convert
-    def __call__(
-        self, prior_samples: Any, ages: Any, seed: Any = None
-    ) -> dict[str, Any]:
-        """
-        Compute target quantities from generative model
-
-        Parameters
-        ----------
-        prior_samples
-            prior samples
-
-        ages
-            ages at which the expert is queried
-
-        seed
-            stateless seed for the likelihood draw. `elicito` passes it
-            because this signature names it. The draw then repeats without
-            `tf.random.set_seed`, which the compiled forward pass cannot use.
-
-        Returns
-        -------
-        :
-            dictionary with target quantities
-        """
-        # shape (B, S, 1) each, to broadcast over the ages
-        hts, dh, ts, s0, ds, b = (
-            tf.expand_dims(prior_samples[:, :, i], -1) for i in range(6)
-        )
-
-        # back to the parameters of the curve; both differences are positive
-        h1 = hts + dh
-        s1 = s0 + ds
-
-        # growth curve, supplement equation 25. The denominator
-        # exp(a) + exp(b) overflows for a large s1, and its gradient is then
-        # inf * 0 = NaN. exp(-logsumexp(a, b)) is the same value with a finite
-        # gradient.
-        exponents = tf.stack([s0 * (ages - ts), s1 * (ages - ts)], axis=-1)
-        epred = h1 - 2 * (h1 - hts) * tf.exp(
-            -tf.math.reduce_logsumexp(exponents, axis=-1)
-        )
-
-        # The curve dips below zero for an extreme draw, and a height cannot.
-        # softplus equals the identity to within 1e-9 above 20 cm, so it
-        # changes nothing in the plausible range.
-        epred = tf.nn.softplus(epred)
-
-        # Weibull in the mean-variance form, supplement equation 24
-        likelihood = tfd.Weibull(
-            concentration=b,
-            scale=epred / tf.exp(tf.math.lgamma(1.0 + 1.0 / b)),
-        )
-        ypred = likelihood.sample(seed=seed)
-
-        y_t0, y_t1, y_t2, y_t3 = (ypred[:, :, i] for i in range(4))
-
-        return dict(
-            y_t0=y_t0, y_t1=y_t1, y_t2=y_t2, y_t3=y_t3, ypred=ypred, epred=epred
-        )
-
+fig, ax = plt.subplots(figsize=(7, 3.2))
+ax.plot(ages, height(ages, **example), color=BLUE, lw=2)
+ax.axhline(174.7, color=GREY, lw=1, ls="--")
+ax.plot(14.6, 163, "o", color=ORANGE)
+ax.annotate("adult height $h_1$", (2, 178), color=GREY)
+ax.annotate("turning point $(t_*, h_*)$", (14.9, 158), color=ORANGE)
+ax.annotate("$s_0$: childhood", (5.5, 104))
+ax.annotate("$s_1$: spurt", (12.0, 140))
+ax.set(xlabel="age (years)", ylabel="height (cm)", ylim=(80, 188))
+ax.set_xticks(range(2, 21, 2))
+plt.show()
 
 # %% [markdown]
-# ## The oracle
+# The figure uses values close to the average boy in Preece & Baines (1978).
 #
-# We match a LogNormal to each growth parameter by moments, and a Gamma to
-# the Weibull shape $b$.
-
-
-# %%
-def oracle(user: int) -> dict[str, Any]:
-    """
-    Build the ground-truth prior of one user
-
-    Parameters
-    ----------
-    user
-        user number, 1 to 5
-
-    Returns
-    -------
-    :
-        dictionary with one distribution per parameter
-    """
-    truth = dict()
-    for name, table in PREDICTIVE_PRIOR.items():
-        m, v = table[user - 1]
-        if name == "b":
-            truth[name] = tfd.Gamma(concentration=m**2 / v, rate=m / v)
-        elif name == "ts":
-            # the bounds are far from the mass, so the moments are the
-            # untruncated ones to machine precision for user 1
-            truth[name] = bounded_ts(loc=float(m), scale=float(np.sqrt(v)))
-        else:
-            sigma2 = np.log(1.0 + v / m**2)
-            truth[name] = tfd.LogNormal(
-                loc=float(np.log(m) - sigma2 / 2.0), scale=float(np.sqrt(sigma2))
-            )
-    return truth
-
-
-oracle(user=1)
-
-# %% [markdown]
-# ## Model parameters
+# Each boy has his own curve. So we need a prior for the five parameters that describes
+# the curves of all boys.
 #
-# The hyperparameter vector is $\lambda = \{a_m, b_m\}$, $m = 0, \ldots, 5$.
+# ## First try: ask for the parameters
+#
+# Hartmann et al. (2020) tried this with five doctoral students. They explained the
+# model, and asked each person for a prior for each parameter. These are the published
+# means (standard deviations):
+#
+# | person | $h_1$ | $h_*$ | $s_0$ | $s_1$ | $t_*$ |
+# | :-- | --: | --: | --: | --: | --: |
+# | 1 | 176 (10.3) | 129 (5.8) | 1.2 (1.1) | 1.2 (1.1) | 12.5 (0.8) |
+# | 2 | 173 (10.1) | 129 (5.6) | 0.5 (0.2) | 0.5 (0.2) | 12.9 (0.7) |
+# | 3 | 175 (12.1) | 79 (6.1) | 0.2 (0.1) | 0.9 (0.1) | 6.9 (1.7) |
+# | 4 | 51 (8.0) | 129 (5.6) | 5.1 (1.6) | 5.1 (1.6) | 12.9 (0.8) |
+# | 5 | 160 (12.5) | 122 (7.6) | 3.3 (1.8) | 3.3 (1.8) | 11.7 (2.3) |
+#
+# Four of the five give a plausible adult height. But what heights do these priors
+# predict for a child? We draw 200 curves from each prior:
 
-# %%
-# median bounds, in the units of each parameter. The true medians of the
-# five users are 149-163 cm, 11-38 cm, 0.039-0.097 1/y and 1.1-3.3 1/y.
-MEDIAN_BOUNDS = {
-    "hts": (50.0, 250.0),
-    "dh": (1.0, 100.0),
-    "s0": (0.01, 1.0),
-    "ds": (0.1, 10.0),
+# %% tags=["hide"]
+# (mean, variance) of h1, h*, s0, s1 and t*: Table 1 of the paper for person 1, and
+# Tables 1 to 4 of the supplement for the others. For person 2, the paper gives only the
+# upper limit 0.04 for the variances of s0 and s1.
+PARAMETER_ANSWERS = {
+    1: [(176.2, 105.3), (129.1, 33.6), (1.2, 1.13), (1.2, 1.13), (12.5, 0.57)],
+    2: [(172.7, 101.6), (129.1, 31.0), (0.51, 0.04), (0.5, 0.04), (12.9, 0.5)],
+    3: [(174.6, 146.3), (78.5, 37.2), (0.2, 0.004), (0.9, 0.004), (6.9, 2.9)],
+    4: [(50.5, 64.5), (129.1, 31.0), (5.1, 2.7), (5.1, 2.7), (12.9, 0.6)],
+    5: [(159.66, 155.96), (121.75, 57.27), (3.3, 3.3), (3.3, 3.3), (11.7, 5.36)],
 }
 
-# every true scale is below 1.04, so a LogNormal mean stays below
-# exp(2**2 / 2) = 7.4 times its median
-MAX_SCALE = 2.0
 
+def published_curves(person: int, age: Any, draws: int = 10_000) -> Any:
+    """Draw growth curves from the LogNormal priors of one person"""
+    rng = np.random.default_rng(1)
+    values = []
+    for mean, variance in PARAMETER_ANSWERS[person]:
+        scale2 = np.log(1 + variance / mean**2)
+        loc = np.log(mean) - scale2 / 2
+        values.append(rng.lognormal(loc, np.sqrt(scale2), (draws, 1)))
+    h1, hts, s0, s1, ts = values
+    exponent = np.logaddexp(s0 * (age - ts), s1 * (age - ts))
+    return h1 - 2 * (h1 - hts) * np.exp(-exponent)
 
-def growth_parameter(name: str) -> Any:
-    """Build a positive growth parameter with a LogNormal prior"""
-    lower, upper = MEDIAN_BOUNDS[name]
-    return el.parameter(
-        name=name,
-        family=tfd.LogNormal,
-        hyperparams=dict(
-            loc=el.hyper(f"a_{name}", lower=np.log(lower), upper=np.log(upper)),
-            scale=el.hyper(f"b_{name}", lower=0, upper=MAX_SCALE),
-        ),
-    )
-
-
-# the order must match the order of PREDICTIVE_PRIOR
-parameters = [
-    growth_parameter("hts"),
-    growth_parameter("dh"),
-    el.parameter(
-        name="ts",
-        family=bounded_ts,
-        hyperparams=dict(
-            # bounded to the same range as the prior, so the unconstrained
-            # value is a logit and `T_MAX * sigmoid` maps it back
-            loc=el.hyper("a_ts", lower=0, upper=T_MAX),
-            scale=el.hyper("b_ts", lower=0),
-        ),
-    ),
-    growth_parameter("s0"),
-    growth_parameter("ds"),
-    el.parameter(
-        name="b",
-        family=tfd.Gamma,
-        hyperparams=dict(
-            concentration=el.hyper("a_b", lower=0, upper=100),
-            # the true rates are 0.55 to 1.47
-            rate=el.hyper("b_b", lower=0, upper=10.0),
-        ),
-    ),
-]
-
-# %% [markdown]
-# ## Elicitation design
-#
-# The expert reports the stature at each of the four ages, as the quantiles
-# 0.10, 0.25, 0.50, 0.75 and 0.90.
-
-# %%
-QUANTILES = (0.10, 0.25, 0.50, 0.75, 0.90)
-MEDIAN = 0.50
-
-targets = [el.quantiles(f"y_t{i}", probs=QUANTILES) for i in range(4)]
-
-# %% [markdown]
-# ## The generative model and the oracle
-
-# %%
-model = partial(GrowthModel(), ages=AGES)
-
-expert = el.expert.simulator(ground_truth=oracle(user=1), num_samples=10_000)
-
-# %% [markdown]
-# ## The initialization box
-#
-# The box says where the search begins. It lives in the unconstrained space.
-# Every hyperparameter above has two bounds, so every unconstrained value is
-# a logit, and `lower + (upper - lower) * sigmoid` maps it back. `b_ts` is
-# the one exception. It has a lower bound only, so it is a value before the
-# softplus transform.
-#
-# One logit is then like the next, whatever the parameter. A value of 0 is
-# the midpoint of the interval. At $|y| = 6$ the value is within 0.25% of a
-# bound, the prediction stops changing, and the search wastes its
-# evaluations there.
-#
-# We state no prior knowledge. The box is centred on zero, with a radius of
-# 6 in every direction. The centre is the midpoint of every interval: a
-# median stature of 112 cm, a median $s_0$ of 0.1 per year, and the spurt at
-# 8.75 years. The true values of users 1, 2, 3 and 5 sit at
-# $|y| \leq 5.9$, so the box holds them. User 4 is the exception: its
-# $b_{h_{t^*}}$ is at $y = -7.7$, a standard deviation of 0.14 cm for
-# $h_{t^*}$.
-#
-# Only the Adam run below reads this box. With the default optimizer, CMA-ES, `elicito`
-# ignores the initializer, with a warning. The CMA-ES training then starts at
-# 0, the midpoint of every interval, which is also the centre of this box.
-# The training is itself a search. A search before it would only throw away
-# the covariance matrix that the training adapts.
-#
-# For the Adam run, `initializer(method="cmaes")` searches the **whole** box
-# for a start value. It starts at the centre, and it takes the step size of
-# each coordinate from the radius of that coordinate. `warmstart` runs one
-# local Nelder-Mead search from the centre, and `random`, `lhs` and `sobol`
-# rank independent draws. All three take the first usable basin, which is not
-# the best one.
-
-# %%
-BOX = el.initializers.uniform(mean=0.0, radius=6.0)
-
-# %% [markdown]
-# ## Training
-#
-# We fit with CMA-ES, the default, not with a gradient. CMA-ES
-# replaces the gradient descent by one search over the whole budget, on the
-# full 400 prior draws.
-#
-# The search has no gradient to explode, and it adapts its own step size.
-# `sigma0` is the first step size, on the unconstrained scale. A number sets
-# one step size for every coordinate. A dictionary
-# `{hyperparameter name: step size}` sets one per hyperparameter.
-#
-# Every coordinate is a logit now, on the same scale, so one number fits all
-# twelve. A step of 3.0 moves a logit from the midpoint to a bound, where
-# the loss is flat. We give 1.0. The true values sit at $|y| \leq 5.5$, so a
-# few generations reach them, and CMA-ES adapts the step size afterwards.
-#
-# `epochs` then counts forward simulations, not gradient steps. The search
-# spends the budget in generations of `4 + 3 ln(12)` = 11 candidates, so 3000
-# evaluations are about 272 generations, and the loss curve has one point per
-# generation.
-#
-# CMA-ES adapts a full covariance matrix of 12 hyperparameters, which needs of
-# the order of 12² = 144 generations. 3000 evaluations pass that number. The
-# page is therefore slow to render.
-#
-# This fit is one chain. The section on the five experts below runs five
-# replications of one fit with five `seeds`.
-
-# %%
-eliobj = el.Elicit(
-    model,
-    targets,
-    parameters,
-    cmaes={"sigma0": 1.0},
-    seeds=(2025,),
-    epochs=3000,
-    num_samples=400,
-    verbose=False,
-)
-
-# %%
-import time
-
-start = time.time()
-fit = eliobj.fit(expert)
-
-# %% [markdown]
-# The results hold the learned hyperparameters and the loss. The prior
-# samples, the model simulations, the target quantities and the elicited
-# summaries follow from them, and `sample` computes them.
-
-# %%
-samples = fit.sample()
-cma_seconds = time.time() - start
-
-# %% [markdown]
-# ## Did the training succeed?
-#
-# The loss curve says whether the optimizer settled. The elicits plot says
-# whether the simulated quantiles reach the expert values at each age.
-
-# %%
-fit.plot.loss(figsize=(7, 3))
-
-# %%
-fit.plot.elicits(cols=4, figsize=(9, 3))
-
-# %% [markdown]
-# The parameters of interest are $h_{t_s}$, $h_1$, $s_0$, $s_1$ and $t_s$.
-# The model does not sample $h_1$ and $s_1$; it computes them from the two
-# differences. `el.utils.add_derived` writes both back into the prior samples,
-# so the plot can select them by name.
-
-# %%
-PARAMS_OF_INTEREST = ["hts", "h1", "s0", "s1", "ts"]
-
-
-def add_h1_s1(draws):
-    """Add the derived parameters h1 and s1 to the prior samples."""
-    el.utils.add_derived(
-        draws,
-        h1=lambda prior: prior["hts"] + prior["dh"],
-        s1=lambda prior: prior["s0"] + prior["ds"],
-    )
-
-
-add_h1_s1(samples)
-fit.plot.prior_marginals(params=PARAMS_OF_INTEREST, cols=5, figsize=(11, 2.4))
 
 # %% tags=["remove_input"]
-import matplotlib.pyplot as plt
+fig, axs = plt.subplots(1, 5, figsize=(11, 2.6), sharey=True)
+for ax, person in zip(axs, PARAMETER_ANSWERS):
+    curves = published_curves(person, ages, draws=200)
+    ax.plot(ages, curves.T, color=BLUE, alpha=0.12, lw=0.8)
+    ax.axhline(0, color=GREY, lw=1)
+    ax.set(title=f"person {person}", xlabel="age (years)", ylim=(-100, 300))
+axs[0].set_ylabel("height (cm)")
+fig.tight_layout()
+plt.show()
 
-TARGETS = ["y_t0", "y_t1", "y_t2", "y_t3"]
-COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#4a3aa7"]
-
-
-def predictive(name):
-    """Return the prior predictive draws of one target."""
-    return (
-        samples["target_quantity"][name]
-        .to_dataset()
-        .stack(stacked=("batch", "draw"))
-        .to_array()
-        .values[0, 0, :]
-    )
-
-
-fig, ax = plt.subplots(figsize=(9, 3.2), constrained_layout=True)
-for name, age, color in zip(TARGETS, AGES.numpy(), COLORS):
-    counts, edges, _ = ax.hist(
-        predictive(name),
-        bins="auto",
-        density=True,
-        histtype="step",
-        linewidth=2,
-        color=color,
-        label=f"age {age:g}",
-    )
-    mid = 0.5 * (edges[:-1] + edges[1:])
-    ax.annotate(
-        f"age {age:g}",
-        (mid[counts.argmax()], counts.max()),
-        textcoords="offset points",
-        xytext=(0, 5),
-        ha="center",
-        fontsize="x-small",
-        color="#1a1a19",
-    )
-
-ax.set_xlabel("stature (cm)", fontsize="small")
-ax.set_ylabel("density", fontsize="small")
-ax.set_title("prior predictive stature by age", fontsize="small")
-ax.legend(fontsize="small", frameon=False)
-ax.grid(color="lightgrey", linestyle="dotted", linewidth=1)
-ax.set_axisbelow(True)
-ax.spines[["right", "top"]].set_visible(False)
-ax.tick_params(labelsize="x-small")
-
-# %% tags=["remove_input"]
-from matplotlib.lines import Line2D
-
-fig, axes = plt.subplots(1, 4, figsize=(12, 3), constrained_layout=True)
-for ax, name, age, color in zip(axes, TARGETS, AGES.numpy(), COLORS):
-    ax.hist(
-        predictive(name),
-        bins="auto",
-        density=True,
-        color=color,
-        alpha=0.5,
-        edgecolor="none",
-    )
-    expert_quantiles = fit.results.oracle.sel(replication=0)[name].values[0]
-    for q, x in zip(QUANTILES, expert_quantiles):
-        ax.axvline(
-            x,
-            color="#1a1a19",
-            linewidth=2 if q == MEDIAN else 1,
-            linestyle="solid" if q == MEDIAN else "dashed",
-        )
-    ax.set_title(f"age {age:g}", fontsize="small")
-    ax.set_xlabel("stature (cm)", fontsize="small")
-    ax.grid(color="lightgrey", linestyle="dotted", linewidth=1)
-    ax.set_axisbelow(True)
-    ax.spines[["right", "top"]].set_visible(False)
-    ax.tick_params(labelsize="x-small")
-
-axes[0].set_ylabel("density", fontsize="small")
-axes[0].legend(
-    handles=[
-        Line2D([0], [0], color="#1a1a19", lw=2, label="expert median"),
-        Line2D(
-            [0], [0], color="#1a1a19", lw=1, ls="dashed", label="expert 10/25/75/90%"
-        ),
-    ],
-    fontsize="x-small",
-    frameon=False,
-)
+print("median height in cm")
+print(f"{'person':<8}{'2.5 years':>12}{'10 years':>12}{'17.5 years':>12}")
+for person in PARAMETER_ANSWERS:
+    medians = np.median(published_curves(person, np.array([2.5, 10, 17.5])), axis=0)
+    print(f"{person:<8}" + "".join(f"{value:>12.3g}" for value in medians))
 
 # %% [markdown]
-# ## The same fit, with a gradient
+# These heights are absurd. For four of the five people, the median height at 2.5 years
+# is negative. For person 4, it is far larger than the distance to the sun. The heights
+# at 17.5 years are more plausible, because the adult height is easy to imagine.
 #
-# Adam is the alternative. It uses the same seed and the same 400 prior
-# draws. Adam needs a start value, so a CMA-ES search of 300 evaluations over
-# the box runs first. The CMA-ES run has no search before it.
+# These five people know how tall children are. They do not know what a growth rate of
+# $s_0 = 0.1$ means. We asked the wrong question.
 #
-# The budget is not the same work, and the two numbers are not comparable.
-# For Adam, 800 epochs are 800 gradient steps, and each step is one forward
-# pass **and** one backward pass. For CMA-ES, 3000 is the number of forward
-# simulations.
+# ## Second try: ask for heights
 #
-# `decay_steps` matches the number of epochs. The schedule then spans the
-# whole run, as it did at the shorter budget.
+# Now we ask about something that the expert can see:
 #
-# Adam needs two settings that the search does not need: a learning rate
-# schedule, and `clipnorm`. Without them the run dies with a loss that is not
-# finite.
+# > "Think of a boy, picked at random. How tall is he at the age of 2.5 years? And at 10
+# > and 17.5 years?"
+#
+# Hartmann et al. also asked for heights, and all five people were more comfortable with
+# these questions. The paper does not publish their answers, so we wrote the answers for
+# this page. We rounded the percentiles of the
+# [CDC growth charts](https://www.cdc.gov/growthcharts/) to whole cm:
+#
+# | question | 10, 25, 50, 75 and 90 % quantile |
+# | :-- | :-- |
+# | `h2.5` | 87, 89, 91, 94, 96 |
+# | `h10` | 130, 134, 139, 143, 147 |
+# | `h17.5` | 166, 171, 176, 181, 185 |
+#
+# We do not ask for the height at birth, because this curve does not describe the first
+# two years of life.
+#
+# The model draws one boy, and returns his heights with a small measurement error. It
+# also returns the age at which he grows fastest. We need this age later. The
+# [appendix](#the-age-of-the-growth-spurt) explains the formula.
 
 # %%
-eliobj_adam = el.Elicit(
-    model,
-    targets,
-    parameters,
-    initializer=el.initializer(method="cmaes", distribution=BOX, iterations=300),
-    optimizer=tf.keras.optimizers.Adam(
-        learning_rate=tf.keras.optimizers.schedules.ExponentialDecay(
-            initial_learning_rate=0.01, decay_steps=800, decay_rate=0.02
-        ),
-        clipnorm=1.0,
-    ),
-    seeds=(2025,),
-    epochs=800,
-    num_samples=400,
-    verbose=False,
-)
-
-start = time.time()
-fit_adam = eliobj_adam.fit(expert)
-adam_seconds = time.time() - start
+AGES = {"h2.5": 2.5, "h10": 10.0, "h14": 14.0, "h17.5": 17.5}
+ERROR = 0.5  # standard deviation of the measurement error, in cm
 
 
-# %%
-def report(obj, label, seconds):
-    """Print the final loss, the learned growth spurt, and the run time."""
-    loss = obj.results["history_stats/loss"]["total_loss"].values[0]
-    # the history stores the constrained value, so a_ts is already in years
-    ts = obj.results["history_stats/hyperparameter"]["a_ts"].values[0]
-    print(
-        f"{label:5s}: {len(loss):3d} points, final loss {loss[-1]:8.2f},"
-        f" best loss {loss.min():8.2f}, ts {ts[-1]:5.2f} years,"
-        f" {seconds:5.0f} s"
-    )
+def growth_model(  # noqa: PLR0913
+    hts: Any, dh: Any, ts: Any, s0: Any, ds: Any, *, key: Any
+) -> dict[str, Any]:
+    """Simulate the measured heights of one boy, and the age of his growth spurt"""
+    s1 = s0 + ds
+    root = jnp.sqrt(jnp.maximum((s0 + s1) ** 2 - 8 * s0 * s1, 0.0))
+    rate = (s0 + s1 + root) / 4
+    spurt = ts + jnp.log(jnp.maximum(rate - s0, 1e-6) / (s1 - rate)) / ds
 
+    errors = ERROR * jax.random.normal(key, (len(AGES),))
+    heights = height(jnp.array(list(AGES.values())), hts, dh, ts, s0, ds) + errors
+    return dict(zip(AGES, heights)) | {"spurt": jnp.clip(spurt, 0.0, 25.0)}
 
-report(fit, "cmaes", cma_seconds)
-report(fit_adam, "adam", adam_seconds)
-
-# %%
-fit_adam.plot.loss(figsize=(7, 3))
-
-# %%
-samples_adam = fit_adam.sample()
-fit_adam.plot.elicits(cols=4, figsize=(9, 3))
-
-# %%
-add_h1_s1(samples_adam)
-fit_adam.plot.prior_marginals(params=PARAMS_OF_INTEREST, cols=5, figsize=(11, 2.4))
 
 # %% [markdown]
-# ## Five experts
-#
-# The paper reports five users. Table 1 of the paper gives user 1, and
-# tables 1 to 4 of the supplement give users 2 to 5. `PREDICTIVE_PRIOR`
-# above already holds the five columns, and `oracle(user)` turns one column
-# into a ground truth. So this section needs no new data.
-#
-# The five users do not agree:
-#
-# - user 1 expects an adult height of 174.5 cm, and the spurt at 13.4 years.
-# - user 2 expects the tallest adult, 191.7 cm, and the latest spurt, at 15.9
-#   years. Its $b = 61.4$ is the largest of the five, so user 2 states the
-#   smallest spread around one stature, 2.1%.
-# - user 3 expects 177.1 cm, and the earliest spurt, at 11.3 years.
-# - users 4 and 5 expect 174.5 and 174.4 cm, and the spurt at 14.7 and 14.6
-#   years. User 4 is almost certain of $h_{t^*}$ and $h_1$, and user 5 of
-#   $t^*$ and $s_1$.
-#
-# Every fit uses the same design, the same start point and the same budget.
-# Only the expert changes.
-#
-# One fit is one sample of one search. We repeat it five times, with a
-# different seed each time. The five runs then separate two effects. A
-# difference between two experts is the expert. A difference between two runs
-# of the same expert is the search.
-#
-# `seeds` runs the five replications, and `elicito` stores them
-# in the `replication` dimension of `fit.results`.
+# All parameters are positive, so we learn a LogNormal prior for each one. We learn
+# $h_1 - h_*$ (`dh`) and $s_1 - s_0$ (`ds`) instead of $h_1$ and $s_1$. A positive
+# difference guarantees that a boy never shrinks. We also give a wide range for the
+# median of each parameter:
 
 # %%
-USERS = (1, 2, 3, 4, 5)
-USER_COLORS = {1: "#2a78d6", 2: "#eb6834", 3: "#1baf7a", 4: "#4a3aa7", 5: "#e34948"}
-REPLICATIONS = 5
-SEEDS = [2025, 2026, 2027, 2028, 2029]
+MEDIANS = {
+    "hts": (130, 200),  # cm
+    "dh": (3, 40),  # cm
+    "ts": (10, 18),  # years
+    "s0": (0.02, 0.5),  # 1 / year
+    "ds": (0.3, 5),  # 1 / year
+}
+
+parameters = {
+    name: el.prior(
+        dist.LogNormal,
+        loc=el.hyper(f"{name}_loc", lower=np.log(low), upper=np.log(high)),
+        scale=el.hyper(f"{name}_scale", lower=0, upper=0.3),
+    )
+    for name, (low, high) in MEDIANS.items()
+}
+
+# %% [markdown]
+# We learn the prior three times, each time with another seed:
+
+# %%
+PROBS = (0.1, 0.25, 0.5, 0.75, 0.9)
+answers: dict[str, list[float]] = {
+    "h2.5": [87, 89, 91, 94, 96],
+    "h10": [130, 134, 139, 143, 147],
+    "h17.5": [166, 171, 176, 181, 185],
+}
 
 
-def fit_user(user):
-    """Fit the growth model to the prior of one user, five times."""
-    obj = el.Elicit(
-        model,
-        targets,
+def learn_prior(answers: dict[str, list[float]]) -> Any:
+    """Learn the prior from the quantiles of the expert, with three seeds"""
+    eliobj = el.Elicit(
+        growth_model,
+        [el.quantiles(name, probs=PROBS) for name in answers],
         parameters,
         cmaes={"sigma0": 1.0},
-        seeds=tuple(SEEDS),
-        epochs=3000,
-        num_samples=400,
+        seeds=(1, 2, 3),
+        epochs=2000,
+        B=32,
+        num_samples=200,
         verbose=False,
     )
-    return obj.fit(el.expert.simulator(ground_truth=oracle(user), num_samples=10_000))
+    return eliobj.fit(answers)
 
 
-fits = {u: fit_user(u) for u in USERS}
-
-# %% [markdown]
-# ## Did the search converge?
-#
-# The best loss of each run is the first check. A run with a large loss did
-# not fit, and it says nothing about its expert. A spread over the five runs
-# of one expert is the search, not the expert.
-#
-# The loss curves show the five runs of each expert. A curve that is still
-# falling at the last epoch did not converge. A flat curve at a high loss
-# ended in a worse optimum than the other runs.
-
-# %%
-for u in USERS:
-    fig, _ = fits[u].plot.loss(figsize=(7, 3))
-    fig.suptitle(f"user {u}")
+fit_three = learn_prior(answers)
 
 
-# %%
-samples_user = {u: fits[u].sample() for u in USERS}
-
-
-def successful(draws):
-    """Return the replications whose simulated elicits are finite."""
-    summary = draws["elicited_summary"]
-    return [
-        i
-        for i in range(summary.sizes["replication"])
-        if all(
-            np.isfinite(summary.sel(replication=i)[name].values).all()
-            for name in summary.data_vars
+# %% tags=["hide"]
+def draw_boys(fit: Any, replication: Any = "best", draws: int = 10_000) -> Any:
+    """Draw the parameters of boys from a learned prior"""
+    values = fit.hyperparameters(replication)
+    rng = np.random.default_rng(1)
+    return {
+        name: rng.lognormal(
+            float(values[f"{name}_loc"]), float(values[f"{name}_scale"]), draws
         )
-    ]
+        for name in MEDIANS
+    }
 
 
-print(f"{'user':>5s}  best loss of each of the {REPLICATIONS} runs")
-for u in USERS:
-    loss = fits[u].results["history_stats/loss"]["total_loss"].values
-    print(
-        f"{u:5d} "
-        + " ".join(f"{np.nanmin(loss[i]):8.2f}" for i in successful(samples_user[u]))
+def simulate(fit: Any, replication: Any = "best") -> Any:
+    """Simulate the outputs of the model with a learned prior"""
+    boys = draw_boys(fit, replication)
+    keys = jax.random.split(jax.random.key(1), len(boys["ts"]))
+    return jax.vmap(lambda boy, key: growth_model(**boy, key=key))(boys, keys)
+
+
+def print_answers(fit: Any, answers: dict[str, list[float]]) -> None:
+    """Print the answers of the expert, and the quantiles of each learned prior"""
+    outputs = [simulate(fit, i) for i in range(3)]
+    print(f"{'':<8}{'':<9}" + "".join(f"{f'{p:.0%}':>7}" for p in PROBS))
+    for name in (*AGES, "spurt"):
+        if name not in answers:
+            continue
+        digits = 1 if name == "spurt" else 0
+        rows = {"expert": np.array(answers[name])}
+        for i, output in enumerate(outputs):
+            rows[f"seed {i + 1}"] = np.quantile(np.asarray(output[name]), PROBS)
+        for j, (label, row) in enumerate(rows.items()):
+            print(
+                f"{name if j == 0 else '':<8}{label:<9}"
+                + "".join(f"{value:>7.{digits}f}" for value in row)
+            )
+
+
+def plot_curves(*fits: Any, titles: tuple[str, ...]) -> None:
+    """Draw the median growth in cm per year, one line for each seed"""
+    grid = np.linspace(3, 19, 161)
+    fig, axs = plt.subplots(
+        2, len(fits), figsize=(4.6 * len(fits), 4.8), sharex=True, sharey="row"
     )
+    axs = np.reshape(axs, (2, len(fits)))
+    for column, fit, title in zip(axs.T, fits, titles):
+        for i, color in enumerate(SEED_COLORS):
+            boys = {k: v[:, None] for k, v in draw_boys(fit, i, 2000).items()}
+            curves = np.asarray(height(grid, **boys))
+            speed = np.gradient(curves, grid, axis=1)
+            for ax, lines in zip(column, (curves, speed)):
+                ax.plot(
+                    grid,
+                    np.median(lines, axis=0),
+                    color=color,
+                    lw=2,
+                    label=f"seed {i + 1}",
+                )
+        column[0].set_title(title)
+        column[1].set_xlabel("age (years)")
+    axs[0, 0].set_ylabel("height (cm)")
+    axs[1, 0].set_ylabel("growth (cm per year)")
+    axs[0, 0].legend()
+    fig.tight_layout()
+    plt.show()
+
 
 # %% [markdown]
-# ## Read the fit in the elicit space
-#
-# We do **not** compare the learned prior with the prior of the oracle. The
-# six parameters are not identified. The section on the model above names two
-# directions in which the prediction does not change: $s_0$ and $s_1$ near
-# zero, where $\delta_h$ drops out of the curve, and $s_0$ above the overflow
-# of `exp`, where every value gives the same curve. A distance in the
-# parameter space therefore says nothing about the quality of a fit.
-#
-# The fit is judged where the expert spoke. The expert states five quantiles
-# at each of the four ages, so twenty numbers. The model simulates the same
-# twenty numbers. A point on the diagonal is a match.
-#
-# One row is one expert, and one column is one age. Each row holds the five
-# runs of that expert.
+# Do the learned priors match the answers of the expert?
 
 # %% tags=["remove_input"]
-fig, axes = plt.subplots(
-    len(USERS), len(TARGETS), figsize=(9, 2.2 * len(USERS)), constrained_layout=True
+print_answers(fit_three, answers)
+
+# %% [markdown]
+# The medians match well: the largest difference is 4 cm, for seed 2 at 10 years. At 2.5
+# years, the priors are wider than the answers. We come back to this below.
+#
+# So the prior looks good, and the three seeds agree. Can we use it?
+#
+# ## Show the expert the whole curve
+#
+# The expert answered for three ages only. Before we use the prior, we show what it
+# predicts for all ages. For each seed, we draw the median height, and the median growth
+# per year:
+
+# %% tags=["remove_input"]
+plot_curves(fit_three, titles=("three heights",))
+
+for i in range(3):
+    spurt = np.quantile(np.asarray(simulate(fit_three, i)["spurt"]), (0.1, 0.5, 0.9))
+    low, mid, high = spurt
+    print(f"seed {i + 1}: fastest growth at {mid:.1f} years [{low:.1f}, {high:.1f}]")
+
+# %% [markdown]
+# All three priors are wrong in the same way. They predict that boys grow faster and
+# faster until the age of about 10. Real boys grow more slowly from year to year, and
+# have their growth spurt later.
+#
+# ## Third try: ask about the growth spurt
+#
+# The expert objects: "Boys grow fastest at 13 or 14, not at 10." The three heights do
+# not contain this information, because no question is about the years between 10 and
+# 17.5. So we ask two more questions:
+#
+# > "How tall is a boy at the age of 14 years?"
+# >
+# > "At what age does a boy grow fastest?"
+#
+# The answers for the height again come from the CDC growth charts. We invented the
+# answers for the age:
+#
+# | question | 10, 25, 50, 75 and 90 % quantile |
+# | :-- | :-- |
+# | `h14` | 154, 159, 164, 170, 174 |
+# | `spurt` | 12.6, 13.1, 13.6, 14.1, 14.6 |
+
+# %%
+answers |= {
+    "h14": [154, 159, 164, 170, 174],
+    "spurt": [12.6, 13.1, 13.6, 14.1, 14.6],
+}
+fit = learn_prior(answers)
+
+# %% tags=["remove_input"]
+plot_curves(fit_three, fit, titles=("three heights", "with the growth spurt"))
+
+# %% [markdown]
+# Now all three seeds predict the growth that we know from real boys: it slows down
+# until the age of 10, and has a peak of 8 to 9 cm per year at about 13.5 years. Do the
+# priors still match the answers?
+
+# %% tags=["remove_input"]
+print_answers(fit, answers)
+
+# %% [markdown]
+# The medians match within 1 cm, and the median age of the spurt within 0.1 years. Two
+# spreads do not match:
+#
+# - **Height at 2.5 years:** the prior is too wide. Its 80 % interval goes from about 83
+#   to 100 cm, but the expert said 87 to 96 cm.
+# - **Age of the spurt:** the prior is too narrow. Its 80 % interval goes from about
+#   13.1 to 13.8 years, but the expert said 12.6 to 14.6 years.
+#
+# More training would probably not help, because the two answers pull the prior in
+# different directions. In the learned prior, boys differ mostly in $h_*$. This
+# parameter moves the whole curve up or down by the same number of cm, but real boys
+# differ less at 2.5 years than at 17.5 years. If we also let the turning point vary as
+# much as the expert says, the 80 % interval at 2.5 years becomes even wider, from 79 to
+# 103 cm.
+#
+# ## Check the ages that we did not ask about
+#
+# The CDC growth charts give the heights for all ages from 2 to 20 years. We compare
+# them with the prior. At 2.5, 10, 14 and 17.5 years, this is no independent check,
+# because the answers come from the same charts. Between these ages, it is:
+
+# %% tags=["remove_input"]
+cdc = np.loadtxt("data/cdc-stature-boys.csv", delimiter=",", skiprows=3)
+cdc_age, cdc_low, cdc_mid, cdc_high = cdc[:, [0, 1, 3, 5]].T
+cdc_age = cdc_age / 12
+curves = np.asarray(
+    height(cdc_age, **{k: v[:, None] for k, v in draw_boys(fit).items()})
 )
-for row, u in zip(axes, USERS):
-    res = fits[u].results
-    summary = samples_user[u]["elicited_summary"]
-    for ax, name, age in zip(row, TARGETS, AGES.numpy()):
-        for i in successful(samples_user[u]):
-            expert_q = res.oracle.sel(replication=i)[name].values[0]
-            model_q = summary.sel(replication=i)[name].values.mean(axis=0)
-            ax.plot(expert_q, model_q, "o", ms=5, alpha=0.5, color=USER_COLORS[u])
-        ax.axline((0, 0), slope=1, color="darkgrey", linestyle="dashed", lw=1)
-        ax.set_title(f"user {u}, age {age:g}", fontsize="small")
-        ax.grid(color="lightgrey", linestyle="dotted", linewidth=1)
-        ax.set_axisbelow(True)
-        ax.spines[["right", "top"]].set_visible(False)
-        ax.tick_params(labelsize="x-small")
-    row[0].set_ylabel("model-simulated", fontsize="small")
-for ax in axes[-1]:
-    ax.set_xlabel("expert", fontsize="small")
-fig.suptitle("expert-elicited and model-simulated quantiles (cm)", fontsize="medium")
+low, mid, high = np.quantile(curves, (0.1, 0.5, 0.9), axis=0)
+
+fig, ax = plt.subplots(figsize=(7, 3.6))
+ax.fill_between(cdc_age, low, high, color=BLUE, alpha=0.25, lw=0)
+ax.plot(cdc_age, mid, color=BLUE, lw=2, label="prior, median and 80 % interval")
+ax.plot(cdc_age, cdc_mid, color=ORANGE, lw=2, label="CDC, median and 80 % interval")
+ax.plot(cdc_age, cdc_low, color=ORANGE, lw=1, ls="--")
+ax.plot(cdc_age, cdc_high, color=ORANGE, lw=1, ls="--")
+ax.plot(list(AGES.values()), [62] * 4, "^", color=GREY, label="ages of the questions")
+ax.set(xlabel="age (years)", ylabel="height (cm)", ylim=(58, 195))
+ax.set_xticks(range(2, 21, 2))
+ax.legend(loc="lower right")
+plt.show()
+
+print("height in cm, median and 80 % interval")
+print(f"{'age':<6}{'CDC':>18}{'prior':>18}")
+for age in (4, 6, 8, 12, 16):
+    j = np.abs(cdc_age - age).argmin()
+    reference = f"{cdc_mid[j]:.0f} [{cdc_low[j]:.0f}, {cdc_high[j]:.0f}]"
+    print(f"{age:<6}{reference:>18}{f'{mid[j]:.0f} [{low[j]:.0f}, {high[j]:.0f}]':>18}")
+
+# %% [markdown]
+# The median of the prior follows the growth chart closely at all ages. The largest
+# difference in the table is 2 cm, at 6 years. The intervals are too wide for young
+# children, as we saw above, and fit well from 10 years on.
+#
+# ## The learned prior
+#
+# This is the prior for the growth curve of a boy. It comes from the seed with the
+# lowest loss:
+
+# %% tags=["remove_input"]
+LABELS = {
+    "hts": "height at the turning point (cm)",
+    "dh": "growth after it (cm)",
+    "ts": "age at the turning point (years)",
+    "s0": "growth rate s0 (1/year)",
+    "ds": "difference s1 - s0 (1/year)",
+}
+learned = fit.hyperparameters()
+for name, label in LABELS.items():
+    loc, scale = float(learned[f"{name}_loc"]), float(learned[f"{name}_scale"])
+    print(f"{label:<34}{name:<4}~ LogNormal({loc:>6.3f}, {scale:.3f})", end="")
+    print(f"   median {np.exp(loc):.3g}")
+
+# %% [markdown]
+# The second number of each LogNormal is the spread. It is close to 0 for `dh`, `ts` and
+# `s0`, so this prior treats these three parameters as almost the same for all boys. Do
+# not use it for a single boy without a wider prior for them: a boy with an early or a
+# late growth spurt is almost impossible under this prior.
+#
+# ## What we learned
+#
+# - **Ask about what the expert can see.** People know how tall children are, but not
+#   what a growth rate of 0.1 per year means.
+# - **Translate the parameters into heights.** This shows at once if a prior is absurd,
+#   also if you choose the prior yourself.
+# - **Show the whole curve, not only the answers.** The first prior matched the median
+#   answers, and the three seeds agreed. The growth spurt was still years too early.
+#
+# ## Limits
+#
+# - We wrote the answers for this page. A real expert would not give the percentiles of
+#   a growth chart.
+# - The five parameters are independent in the prior. Real boys probably need a prior
+#   with correlations, for example between the age and the height at the turning point.
+# - The curve does not describe the first two years of life.
+#
+# ## Appendix
+#
+# ### The age of the growth spurt
+#
+# Let $y = h_1 - h$ be the growth that is left. The model says $y' = -s\,y$, where the
+# rate $s$ rises from $s_0$ to $s_1$ with $s' = (s_1 - s)(s - s_0)$. The boy grows with
+# the speed $s\,y$. The speed has its maximum where $s' = s^2$, so
+#
+# $$s = \tfrac14 \left(s_0 + s_1 + \sqrt{(s_0 + s_1)^2 - 8 s_0 s_1}\right), \qquad
+# \text{age} = t_* + \frac{1}{s_1 - s_0} \log\frac{s - s_0}{s_1 - s}.$$
+#
+# If the root does not exist, the curve has no growth spurt. The code then sets the root
+# to 0.
+#
+# ### Changes to the model of Hartmann et al.
+#
+# Hartmann et al. add a Weibull distribution around the curve, for the differences
+# between people. We leave it out. In our tests, this distribution explained all
+# differences, and the priors for the five curve parameters shrank to single points. In
+# our model, the differences between boys must come from their curves.
+#
+# Their paper also gives the priors that they learned from the heights. We do not use
+# these priors as answers, because the rounded numbers do not describe children. The
+# prior of person 1 gives a median height of 89 cm at birth.
+#
+# ### Versions
+
+# %% tags=["remove_input"]
+import importlib.metadata
+import sys
+
+print(f"Python {sys.version.split()[0]}")
+for package in ("elicito", "jax", "numpyro"):
+    print(f"{package} {importlib.metadata.version(package)}")
+
+# %% [markdown]
+# ## References
+#
+# - Hartmann, M., Agiashvili, G., Bürkner, P., & Klami, A. (2020). Flexible prior
+#   elicitation via the prior predictive distribution. *Proceedings of Machine Learning
+#   Research*, 124, 1129-1138. [Paper and
+#   supplement](https://proceedings.mlr.press/v124/hartmann20a.html).
+# - Kuczmarski, R. J., et al. (2002). 2000 CDC growth charts for the United States:
+#   Methods and development. *Vital and Health Statistics*, 11(246).
+# - Preece, M. A., & Baines, M. J. (1978). A new family of mathematical models
+#   describing the human growth curve. *Annals of Human Biology*, 5(1), 1-24.
