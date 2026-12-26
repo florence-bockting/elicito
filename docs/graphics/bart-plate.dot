@@ -1,0 +1,52 @@
+// Plate figure of the BART model (Lee & Wagenmakers, 2013, figure 16.2)
+// with the Gamma hyperparameters that elicito learns.
+// Render: dot -Tsvg:cairo bart-plate.dot -o bart-plate.svg
+digraph bart {
+    graph [fontname="Helvetica", nodesep=0.4, ranksep=0.45, newrank=true];
+    node [fontname="Helvetica", fontsize=16, shape=circle, width=0.6, fixedsize=true];
+    edge [arrowsize=0.7];
+
+    // learned hyperparameters
+    node [style=filled, fillcolor="#eb6834", color="#eb6834", fontcolor=white];
+    a_g [label=<<i>a</i><sub>γ</sub>>];
+    b_g [label=<<i>b</i><sub>γ</sub>>];
+    a_b [label=<<i>a</i><sub>β</sub>>];
+    b_b [label=<<i>b</i><sub>β</sub>>];
+
+    // parameters
+    node [style=solid, color=black, fontcolor=black];
+    gammap [label=<<i>γ</i><sup>+</sup>>];
+    beta [label=<<i>β</i>>];
+
+    // known constant and deterministic nodes
+    p [label=<<i>p</i>>, shape=square, style=filled, fillcolor="#d9d8d4"];
+    omega [label=<<i>ω</i>>, shape=doublecircle, width=0.5];
+
+    subgraph cluster_trials {
+        label=<trials <i>j</i>>; labeljust=r; labelloc=b; fontsize=13;
+        subgraph cluster_pumps {
+            label=<pumps <i>k</i>>; labeljust=r; labelloc=b; fontsize=13;
+            theta [label=<<i>θ</i><sub><i>jk</i></sub>>, shape=doublecircle, width=0.5];
+            d [label=<<i>d</i><sub><i>jk</i></sub>>, shape=square, style=filled, fillcolor="#d9d8d4"];
+        }
+    }
+
+    formulas [shape=plaintext, fixedsize=false, fontsize=14, label=<
+        <table border="0" cellspacing="4">
+        <tr><td align="left"><i>γ</i><sup>+</sup> ~ Gamma(<i>a</i><sub>γ</sub>, <i>b</i><sub>γ</sub>)</td></tr>
+        <tr><td align="left"><i>β</i> ~ Gamma(<i>a</i><sub>β</sub>, <i>b</i><sub>β</sub>)</td></tr>
+        <tr><td align="left"><i>ω</i> = −<i>γ</i><sup>+</sup> / log(1 − <i>p</i>)</td></tr>
+        <tr><td align="left"><i>θ</i><sub><i>jk</i></sub> = logit<sup>−1</sup>(<i>β</i> (<i>k</i> − <i>ω</i>))</td></tr>
+        <tr><td align="left"><i>d</i><sub><i>jk</i></sub> ~ Bernoulli(<i>θ</i><sub><i>jk</i></sub>)</td></tr>
+        </table>>];
+
+    a_g -> gammap; b_g -> gammap;
+    a_b -> beta; b_b -> beta;
+    gammap -> omega; p -> omega;
+    omega -> theta; beta -> theta;
+    theta -> d;
+
+    {rank=same; a_g; b_g; a_b; b_b;}
+    {rank=same; gammap; p; beta;}
+    {rank=same; omega; formulas;}
+}
