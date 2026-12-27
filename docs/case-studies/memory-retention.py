@@ -243,12 +243,14 @@ print_answers(model, fit)
 # There are two possible reasons:
 #
 # - **The search:** a matching prior exists, but elicito did not find it.
-# - **The model:** no prior matches the answers.
+# - **The model:** the curve with its two independent Beta priors cannot give these
+#   answers.
 #
-# Three seeds with the same miss point to the model. This model
-# has only four hyperparameters, so we can check it with a second search. We compute the
-# quantiles directly from the model, without elicito, and minimize the total miss with a
-# global optimizer. We run it three times:
+# Three seeds with the same miss point to the model. This model has only four
+# hyperparameters, so we can check it with a second search. We compute the quantiles
+# directly from the model, without elicito, and minimize the total miss with a global
+# optimizer. It searches the inputs `a` and `b` of both Beta priors between 0.05 and
+# 400. We run it three times:
 
 
 # %% tags=["hide"]
@@ -290,25 +292,28 @@ for i, miss in enumerate(smallest_miss()):
 
 # %% [markdown]
 # No search comes close to 0. The best prior still misses the answers by 11 items, which
-# is only a little better than the prior of elicito. So the search is not the problem:
-# the answers do not fit the model.
+# is only a little better than the prior of elicito. So the search of elicito is not the
+# problem: in this range, the answers do not fit the model with independent Beta priors.
 #
 # ## Why do the answers not fit the model?
 #
-# The expert says that a person still knows about half of the list after a minute, so
-# $\beta$ must be close to 0.5. We take $\beta = 0.5$, and compute the decay rate from
-# each of the other two medians:
+# We look at one typical person, whose recall is equal to the medians of the expert.
+# This person still knows about half of the list after a minute, so $\beta$ must be
+# close to 0.5. We take $\beta = 0.5$, and compute the decay rate from each of the other
+# two medians:
 #
 # - **16 items after 4 seconds** needs $\alpha = 0.24$. Then the person recalls only 10
 #   items after 12 seconds, but the expert says 14.
 # - **14 items after 12 seconds** needs $\alpha = 0.11$. Then the person recalls all 18
 #   items after 4 seconds, but the expert says 16.
 #
-# In this model, people forget fast until they reach the baseline. The expert expects
-# that they forget slowly over the whole minute. These two views are not consistent.
+# In this model, such a person forgets fast until they reach the baseline. The expert
+# expects that they forget slowly over the whole minute. These two views are not
+# consistent.
 #
-# elicito can only learn priors that are possible in the model. If the expectations of
-# the expert are not consistent with the model, the learned prior is a compromise.
+# elicito can only learn priors of the form that we choose, here two independent Beta
+# priors. If they cannot give the answers of the expert, the learned prior is a
+# compromise.
 #
 # ## Show the expert what the prior predicts
 #
@@ -494,9 +499,9 @@ for name, label in (("alpha", "decay rate"), ("beta", "baseline")):
 #   if this prior does not match the expert.
 # - **Find out why they differ.** Look for the same miss in several seeds. For a small
 #   model, run a second search.
-# - **A prior does not have to match every answer.** elicito can only learn priors that
-#   are possible in the model. If the expert expects something else, the prior is a
-#   compromise.
+# - **A prior does not have to match every answer.** elicito can only learn priors of
+#   the form that you choose for your model. If the expert expects something else, the
+#   prior is a compromise.
 # - **Let the expert decide.** Show what the prior predicts, and ask if the differences
 #   are acceptable.
 #
@@ -504,6 +509,11 @@ for name, label in (("alpha", "decay rate"), ("beta", "baseline")):
 #
 # - A second search is only possible for a model with few hyperparameters.
 # - The model has the same curve for all participants.
+# - The priors of $\alpha$ and $\beta$ are independent. In a separate check, a joint
+#   prior matched all answers. It has two groups of people: one forgets fast down to a
+#   high baseline, the other one forgets slowly and has no baseline. The expert did not
+#   describe such groups. See [the tutorial on joint
+#   priors](../tutorials/getting-started-deep.ipynb).
 #
 # ## Appendix
 #
