@@ -16,7 +16,7 @@
 # # Package architecture
 #
 # This page is for developers. It shows the modules of elicito,
-# the imports between them, and the cohesion of each subpackage.
+# and the imports between them.
 # The graph uses only the imports that run when a module loads.
 # The package facade `elicito/__init__.py` imports everything,
 # so it is not part of the graph.
@@ -31,7 +31,6 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
-from IPython.display import Markdown
 from matplotlib.patches import Circle, FancyBboxPatch
 
 SRC = Path(importlib.util.find_spec("elicito").origin).parent
@@ -113,7 +112,7 @@ def _package(module: str) -> str:
 #   `el.prior`, `el.hyper`, `el.flow`, `el.quantiles`, `el.correlation`,
 #   `el.identity`, `el.custom`, `el.partial` and `el.expert`.
 # - `elicit`: the `Elicit` class. It checks the input, and it has the
-#   methods `fit`, `sample`, `save` and `load`.
+#   methods `fit`, `sample` and `save`. The function `load` reads a saved fit.
 # - `fit`: the results that `fit` returns: `Fit` for one expert, and
 #   `Panel` for a panel of experts.
 # - `adapter/`: the translation of a PyMC model into a generative model.
@@ -152,7 +151,8 @@ def _package(module: str) -> str:
 # - `_progress`: the progress table during training and initialization.
 # - `plots`: the plots of the results.
 # - `types` and `exceptions`: the shared types and exceptions.
-#   They import no other elicito module. With `_progress`, they form layer 0.
+#   They import no other elicito module. With `_progress` and `_storage`,
+#   they form layer 0.
 
 # %% [markdown]
 # ## Workflow of the Elicit object
@@ -425,75 +425,3 @@ for i in range(1, len(ORDER)):
 ax.set_xlabel("imported module")
 ax.set_ylabel("importing module")
 plt.show()
-
-# %% [markdown]
-# ## Cohesion and coupling
-#
-# The table counts the module imports for each node of the layer plot.
-#
-# - *internal*: imports between the modules of the node.
-# - *outgoing*: imports from the node to other nodes.
-# - *incoming*: imports from other nodes into the node.
-# - *cohesion* is internal / (internal + outgoing).
-#   A high value means that the modules of the node work mostly together.
-# - *instability* is outgoing / (incoming + outgoing), after Robert C. Martin.
-#   A value of 0 means that other nodes depend on it, and it depends on none.
-
-# %% tags=["remove_input"]
-lines = [
-    "| node | modules | internal | outgoing | incoming | cohesion | instability |",
-    "| :-- | --: | --: | --: | --: | --: | --: |",
-]
-INSTABILITY: dict[str, float] = {}
-for package in sorted(PACKAGES, key=lambda p: (LEVEL[p], p)):
-    members = [m for m in MODULES if _package(m) == package]
-    internal = sum(_package(d) == package for m in members for d in GRAPH[m])
-    outgoing = sum(_package(d) != package for m in members for d in GRAPH[m])
-    incoming = sum(
-        _package(d) == package
-        for m in MODULES
-        if _package(m) != package
-        for d in GRAPH[m]
-    )
-    cohesion = f"{internal / (internal + outgoing):.2f}" if len(members) > 1 else "-"
-    coupled = incoming + outgoing
-    if coupled:
-        INSTABILITY[package] = outgoing / coupled
-    instability = f"{INSTABILITY[package]:.2f}" if coupled else "-"
-    lines.append(
-        f"| `{package}` | {len(members)} | {internal} | {outgoing} "
-        f"| {incoming} | {cohesion} | {instability} |"
-    )
-Markdown("\n".join(lines))
-
-# %% [markdown]
-# ## Stable dependencies
-#
-# A good instability value depends on the role of the node.
-# A base node, such as `types`, has many incoming imports.
-# Its instability should be near 0, because many nodes break if it changes.
-# A top node, such as `elicit`, has no incoming imports.
-# Its instability can be near 1, because you can change it freely.
-#
-# The Stable Dependencies Principle of Robert C. Martin gives a rule to check:
-# a node should import only nodes with an instability that is not higher.
-# The table lists each import that breaks this rule.
-# Such an import makes a node depend on a node that changes more often.
-
-# %% tags=["remove_input"]
-violations = [
-    f"| `{package}` | `{dependency}` "
-    f"| {INSTABILITY[package]:.2f} | {INSTABILITY[dependency]:.2f} |"
-    for package in PACKAGES
-    for dependency in sorted(PACKAGE_GRAPH[package])
-    if INSTABILITY[dependency] > INSTABILITY[package]
-]
-header = [
-    "| node | imports | instability of the node | instability of the import |",
-    "| :-- | :-- | --: | --: |",
-]
-if violations:
-    result = Markdown("\n".join(header + violations))
-else:
-    result = Markdown("No import goes to a less stable node.")
-result
