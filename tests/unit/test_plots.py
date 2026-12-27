@@ -395,3 +395,8 @@ def test_prior_averaging_gives_a_lower_loss_a_larger_weight():
     # the averaged prior takes most samples from the seed with the lowest loss
     seeds, counts = np.unique(averaged[:, 0, 0], return_counts=True)
     assert seeds[counts.argmax()] == 1
+
+
+def test_prior_averaging_rejects_a_negative_weight_factor(fitted_eliobj):
+    with pytest.raises(ValueError, match="weight_factor must be 0 or more"):
+        el.plots.prior_averaging(fitted_eliobj, weight_factor=-1.0)

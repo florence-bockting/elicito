@@ -1024,7 +1024,7 @@ def prior_averaging(  # noqa: PLR0913, PLR0915
     weight_factor : float, optional
         how strongly the loss decides the weight of a seed. The seed with the
         lowest loss gets the largest weight. With ``0``, all seeds get the same
-        weight. The default is ``1.0``.
+        weight. It must be 0 or more. The default is ``1.0``.
     xlim_weights : float, optional
         upper limit of the x-axis of the weights plot. If None, the axis shows
         the full length of every bar.
@@ -1033,7 +1033,16 @@ def prior_averaging(  # noqa: PLR0913, PLR0915
         forward simulation of its own.
     kwargs : any, optional
         additional arguments passed to matplotlib
+
+    Raises
+    ------
+    ValueError
+        ``weight_factor`` is negative.
     """
+    if weight_factor < 0:
+        msg = f"weight_factor must be 0 or more. Got {weight_factor=}."
+        raise ValueError(msg)
+
     try:
         import matplotlib.pyplot as plt
     except ImportError as exc:
