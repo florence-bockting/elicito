@@ -15,7 +15,7 @@ outcome of a study. `elicito` then finds a prior that reproduces these answers.
 [Documentation](https://elicito.readthedocs.io/en/latest/) |
 [Tutorials](https://elicito.readthedocs.io/en/latest/tutorials/) |
 [Case studies](https://elicito.readthedocs.io/en/latest/case-studies/) |
-[API reference](https://elicito.readthedocs.io/en/latest/api/elicito/) |
+[Function reference](https://elicito.readthedocs.io/en/latest/reference/) |
 [Changelog](https://elicito.readthedocs.io/en/latest/changelog/)
 
 ## Why `elicito`?
