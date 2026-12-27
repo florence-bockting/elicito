@@ -29,7 +29,7 @@ See https://oprypin.github.io/mkdocs-literate-nav/
 - [Development](development/index.md)
     - [Release a version](development/release.md)
     - [Package architecture](development/architecture.ipynb)
-- Function reference
+- [Function reference](reference/index.md)
     - [Supported PyMC functions](reference/pymc-supported-functions.md)
-    - [API reference](api/elicito/)
+    - [All modules](api/elicito/)
 - [Changelog](changelog.md)

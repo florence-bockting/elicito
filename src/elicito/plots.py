@@ -596,7 +596,10 @@ def prior_marginals(
     **kwargs: Any,
 ) -> tuple["matplotlib.figure.Figure", np.ndarray[Any, Any]]:
     """
-    Plot the convergence of each hyperparameter across epochs.
+    Plot the learned prior of each model parameter.
+
+    The plot shows the density of each replication. It leaves out a replication
+    that stopped early with a loss of NaN.
 
     Parameters
     ----------
@@ -1022,7 +1025,9 @@ def prior_averaging(  # noqa: PLR0913, PLR0915
     height_ratio : list of int or float, optional
         height ratio of prior averaging plot
     weight_factor : float, optional
-        weighting factor of each model in prior averaging
+        how strongly the loss decides the weight of a seed. The seed with the
+        lowest loss gets the largest weight. With ``0``, all seeds get the same
+        weight. It must be 0 or more. The default is ``1.0``.
     xlim_weights : float, optional
         upper limit of the x-axis of the weights plot. If None, the axis shows
         the full length of every bar.
@@ -1031,7 +1036,16 @@ def prior_averaging(  # noqa: PLR0913, PLR0915
         forward simulation of its own.
     kwargs : any, optional
         additional arguments passed to matplotlib
+
+    Raises
+    ------
+    ValueError
+        ``weight_factor`` is negative.
     """
+    if weight_factor < 0:
+        msg = f"weight_factor must be 0 or more. Got {weight_factor=}."
+        raise ValueError(msg)
+
     try:
         import matplotlib.pyplot as plt
     except ImportError as exc:
@@ -1164,8 +1178,8 @@ def _model_averaging(  # noqa: PLR0913
     min_loss = min(mean_losses)
     # compute Delta_i MMD
     delta_MMD = mean_losses - min_loss
-    # relative likelihood
-    rel_likeli = np.exp(float(weight_factor) * delta_MMD)
+    # relative likelihood: a larger loss gives a smaller weight
+    rel_likeli = np.exp(-float(weight_factor) * delta_MMD)
     # compute Akaike weights
     w_MMD = rel_likeli / np.sum(rel_likeli)
 
