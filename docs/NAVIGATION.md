@@ -24,10 +24,10 @@ See https://oprypin.github.io/mkdocs-literate-nav/
     - [Memory retention](case-studies/memory-retention.ipynb)
 - [Further background](further-background/index.md)
     - [Maximum Mean Discrepancy](further-background/maximum-mean-discrepancy.ipynb)
-    - [Package architecture](further-background/architecture.ipynb)
     - [Initialization of the hyperparameters](further-background/initialization.ipynb)
     - [A panel of experts](further-background/panel-of-experts.md)
 - [Development](development.md)
+    - [Package architecture](further-background/architecture.ipynb)
 - Function reference
     - [Supported PyMC functions](reference/pymc-supported-functions.md)
     - [API reference](api/elicito/)

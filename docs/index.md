@@ -61,7 +61,7 @@ The [API reference](api/elicito/index.md) lists all arguments.
 
 -   **[Further background](further-background/index.md)**
 
-    Understand the methods and the design of the package.
+    Understand the methods behind `elicito`.
 
 </div>
 

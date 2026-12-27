@@ -68,4 +68,4 @@ On a loss surface with one minimum, every method reaches the same loss.
 The start value matters where the training cannot repair it:
 where a hyperparameter has an effect below the sampling error of the loss,
 or where the draws of the model overflow.
-[Initialization of the hyperparameters][initialization-of-the-hyperparameters] shows both cases.
+[Initialization of the hyperparameters][initialization-of-the-hyperparameters] shows an example of the first case.
