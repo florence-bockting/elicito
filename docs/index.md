@@ -62,7 +62,7 @@ The entry of [`Elicit`][elicito.elicit.Elicit] explains all arguments. The
 
 -   **[Further background](further-background/index.md)**
 
-    Understand the methods and the design of the package.
+    Understand the methods behind `elicito`.
 
 </div>
 

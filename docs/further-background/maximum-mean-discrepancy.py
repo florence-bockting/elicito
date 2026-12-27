@@ -15,170 +15,190 @@
 # %% [markdown]
 # # Maximum mean discrepancy (MMD)
 #
-# Here we provide some further background into
-# the maximum mean discrepancy loss. Which we
-# provide as built-in loss function for computing
-# the discrepancy between model-simulated and expert-
-# elicited statistics.
+# `elicito` compares the answers of the expert with the same statistics of the simulated
+# data. The maximum mean discrepancy (MMD) is the default loss for this comparison. This
+# page explains what it measures, and when a different loss or weight is better.
 #
-# (in progress)
-# ## Conceptual Background
-# Biased, squared maximum mean discrepancy proposed by Gretton et al. (2012)
+# ## The idea
+#
+# Take five quantiles from the expert, and the same five quantiles from the simulation.
+# The MMD treats them as two sets of points on a line. It asks two questions:
+#
+# - How far are the points of one set from the points of the other set?
+# - How far are the points from each other inside each set?
+#
+# If the two sets are equal, both distances are the same, and the loss is 0. The further
+# the sets are apart, the larger is the loss.
+#
+# ## The formula
+#
+# Let $x_1, \dots, x_m$ be the answers of the expert, and $y_1, \dots, y_n$ the
+# simulated statistics. `elicito` uses the biased estimate of the squared MMD (Gretton
+# et al., 2012):
 #
 # $$
-# MMD_b^2 = \frac{1}{m^2} \sum_{i,j=1}^m k(x_i,x_j)-\frac{2}{mn}\sum_{i,j=1}^{m,n}
-# k(x_i,y_j)+\frac{1}{n^2}\sum_{i,j=1}^n k(y_i,y_j)
-# $$
-# ### Kernel choices
-# **Energy kernel**
-# Suggested by Feydy et al. (2019), Feydy (2020)
-#
-# $k(x,y) = -||x-y||$
-#
-# **Gaussian kernel**
-#
-# $k(x,y) = \exp\left(-\frac{||x-y||^2}{2\sigma^2}\right)$
-# whereby
-# $||x-y||^2 = x^\top x - 2xy + y^\top y$
-# ### Example: MMD with energy kernel
-# $$
-# MMD_b^2 = \frac{1}{m^2} \sum_{i,j=1}^m
-# \underbrace{-||x_i-x_j||}_{A}-\frac{2}{mn}\sum_{i,j=1}^{m,n}
-# \underbrace{-||x_i-y_j||}_{B}+\frac{1}{n^2}\sum_{i,j=1}^n
-# \underbrace{-||y_i-y_j||}_{C}
-# $$
-# consider $x, y$ to be column vectors.
-#
-# **Step 1: Compute the euclidean distance**
-# $$
-# \begin{align*}
-# \textbf{A :} &-||x_i-x_j||= -\sqrt{ \left(||x_i-x_j||^2 \right)} =
-# -\sqrt{\left( x_i x_i^\top - 2x_i x_j^\top + x_j x_j^\top \right)} \\
-# \textbf{B :} &-||x_i-y_j||=-\sqrt{\left(||x_i-y_j||^2\right)} =
-# -\sqrt{\left(x_i x_i^\top - 2x_i y_j^\top + y_j y_j^\top\right)} \\
-# \textbf{C :} &-||y_i-y_j||=-\sqrt{\left(||y_i-y_j||^2\right)} =
-# -\sqrt{\left(y_i y_i^\top - 2y_i y_j^\top + y_j y_j^\top\right)}
-# \end{align*}
+# \text{MMD}^2 = \frac{1}{m^2} \sum_{i,j=1}^m k(x_i, x_j)
+# - \frac{2}{mn} \sum_{i=1}^{m} \sum_{j=1}^{n} k(x_i, y_j)
+# + \frac{1}{n^2} \sum_{i,j=1}^n k(y_i, y_j)
 # $$
 #
-# **Step 2: Compute the biased squared maximum mean discrepancy**
+# The kernel $k$ measures how similar two points are. The default is the **energy
+# kernel**, $k(x, y) = -|x - y|$ (Feydy et al., 2019). It turns the formula into three
+# mean distances:
+#
 # $$
-# MMD_b^2 = \frac{1}{m^2} \sum_{i,j=1}^m A -\frac{2}{mn}\sum_{i,j=1}^{m,n} B
-# +\frac{1}{n^2}\sum_{i,j=1}^n C
+# \text{MMD}^2 = 2 \, \overline{|x - y|} - \overline{|x - x'|} - \overline{|y - y'|}
 # $$
 #
-# **References:**
+# The other choice is the **Gaussian kernel**,
+# $k(x, y) = \exp\left(-(x - y)^2 / (2 \sigma^2)\right)$. You must then choose its width
+# $\sigma$.
 #
-# + Feydy, J., Séjourné, T., Vialard, F. X., Amari, S. I., Trouvé, A., & Peyré,
-# G. (2019, April). Interpolating between optimal transport and mmd using sinkhorn
-# divergences. In The 22nd International Conference on Artificial Intelligence and
-# Statistics (pp. 2681-2690). PMLR.
-# [PDF](http://proceedings.mlr.press/v89/feydy19a/feydy19a.pdf)
-# + Feydy, J. (2020). Geometric data analysis, beyond convolutions. Applied Mathematics,
-# 3. PhD Thesis. [PDF](https://www.jeanfeydy.com/geometric_data_analysis.pdf)
-# + Gretton, A., Borgwardt, K. M., Rasch, M. J., Schölkopf, B., & Smola, A. (2012).
-# A kernel two-sample test. The Journal of Machine Learning Research, 13(1), 723-773.
-# [PDF](https://www.jmlr.org/papers/volume13/gretton12a/gretton12a.pdf?ref=https://githubhelp.com)
-
-# %% [markdown]
-# ## Implementation
-# ### Imports
+# During the training, `elicito` computes this loss for each target and each batch of
+# simulations. It takes the mean over the batches, and adds up the targets with their
+# weights.
 
 # %%
-import jax
-import numpy as np
-import numpyro.distributions as dist
-
-from elicito.losses import MMD2
-
-key = jax.random.key(0)
-
-# %% [markdown]
-# ### Example simulations
-# #### Numeric toy example
-# with one-dimensional samples $X\sim N(0,0.05)$ and $Y\sim N(1,0.08)$
-
-# %%
-# instance of MMD2 class
-mmd2 = MMD2(kernel="energy")
-
-# initialize batches (B), number of samples (N,M)
-B, N, M = (40, 20, 50)
-
-# draw for samples from two normals (x,y)
-key, key_x, key_y = jax.random.split(key, 3)
-x = dist.Normal(loc=0.0, scale=0.05).sample(key_x, (B, N))
-y = dist.Normal(loc=1.0, scale=0.08).sample(key_y, (B, M))
-
-# compute biased, squared mmd for both samples
-mmd_avg = mmd2(x, y)
-
-# print results
-print("Biased, squared MMD (avg.): ", float(mmd_avg))
-
-# %% [markdown]
-# #### Varying discrepancies
-# Behavior of $MMD^2$ for varying differences between $X$ and $Y$
-# The loss is zero when X=Y otherwise it increases with stronger
-# dissimilarity between X and Y
-
-# %%
+import jax.numpy as jnp
 import matplotlib.pyplot as plt
+import numpy as np
+from scipy import stats
 
-mmd = []
-xrange = np.arange(0, 5, 0.1)
-for m in xrange:
-    # instance of MMD2 class
-    mmd2 = MMD2(kernel="energy")
+import elicito as el
 
-    # initialize batches (B), number of samples (N,M)
-    B = 40
-    N, M = (50, 50)
+# %% tags=["hide"]
+# colours of the figures: one fixed colour for each entity
+BLUE, ORANGE, GREY = "#2a78d6", "#eb6834", "#8a8984"
+plt.rcParams.update(
+    {
+        "axes.spines.top": False,
+        "axes.spines.right": False,
+        "axes.grid": True,
+        "grid.color": "#e6e5e1",
+        "grid.linewidth": 0.6,
+        "axes.axisbelow": True,
+        "axes.titlesize": "medium",
+        "legend.frameon": False,
+    }
+)
 
-    # draw for samples from two normals (x,y)
-    key, key_x, key_y = jax.random.split(key, 3)
-    x = dist.Normal(loc=2.0, scale=0.5).sample(key_x, (B, N))
-    y = dist.Normal(loc=float(m), scale=0.5).sample(key_y, (B, M))
+# %% [markdown]
+# For the examples, we use the 5, 25, 50, 75 and 95 % quantiles of Normal distributions:
 
-    # compute biased, squared mmd for both samples
-    mmd_avg = mmd2(x, y)
-    mmd.append(float(mmd_avg))
+# %%
+PROBS = np.array([0.05, 0.25, 0.50, 0.75, 0.95])
 
-plt.plot(xrange, mmd, "-o")
-plt.ylabel("MMD2")
-plt.xlabel("E[y]")
-plt.title("Varying E[y] for fixed E[x]=2")
+
+def quantiles(mean, sd):
+    """Return the five quantiles, as one batch"""
+    return jnp.asarray(stats.norm.ppf(PROBS, mean, sd))[None, :]
+
+
+energy = el.losses.MMD2(kernel="energy")
+print(f"equal quantiles:      {energy(quantiles(0, 1), quantiles(0, 1)):.2f}")
+print(f"means 0 and 1, sd 1:  {energy(quantiles(0, 1), quantiles(1, 1)):.2f}")
+
+# %% [markdown]
+# ## The loss grows with the difference
+#
+# We move the simulated quantiles away from the answers of the expert, step by step:
+
+# %% tags=["remove_input"]
+gaussian = el.losses.MMD2(kernel="gaussian", sigma=1.0)
+shifts = np.linspace(-6, 6, 121)
+fig, ax = plt.subplots(figsize=(6, 3.2), layout="constrained")
+for loss, color, label in (
+    (energy, BLUE, "energy kernel (default)"),
+    (gaussian, ORANGE, r"Gaussian kernel, $\sigma = 1$"),
+):
+    values = [float(loss(quantiles(0, 1), quantiles(d, 1))) for d in shifts]
+    ax.plot(shifts, values, color=color, lw=2, label=label)
+ax.set_xlabel("simulated mean - mean of the expert")
+ax.set_ylabel("squared MMD")
+ax.legend()
 plt.show()
 
 # %% [markdown]
-# #### Varying scale
-# Behavior of $MMD^2$ for varying scale but same difference between X and Y
-# Changes in scale do not affect the loss value
+# With the energy kernel, the loss keeps growing. So an optimizer that starts far away
+# still sees in which direction the answers are.
+#
+# With the Gaussian kernel, the curve is flat for a large difference. A gradient
+# optimizer that starts there gets almost no signal. This is a reason to keep the
+# default.
+#
+# ## The same difference counts less for wide answers
+#
+# Now the difference between the two means is always 3. We change the standard deviation
+# of both sets:
+
+# %% tags=["remove_input"]
+sds = np.linspace(0.1, 6, 60)
+values = [float(energy(quantiles(0, s), quantiles(3, s))) for s in sds]
+fig, (left, right) = plt.subplots(1, 2, figsize=(8, 3), layout="constrained")
+for row, sd in enumerate((0.5, 4.0)):
+    for mean, color, label, shift in (
+        (0, GREY, "expert", 0.09),
+        (3, BLUE, "simulation", -0.09),
+    ):
+        left.plot(
+            quantiles(mean, sd)[0],
+            np.full(5, row + shift),
+            "o",
+            color=color,
+            label=label if row == 0 else None,
+        )
+    loss = float(energy(quantiles(0, sd), quantiles(3, sd)))
+    right.plot(sd, loss, "o", color=BLUE)
+    right.annotate(f"{loss:.1f}", (sd, loss), xytext=(6, 6), textcoords="offset points")
+left.set_yticks([0, 1], ["sd 0.5", "sd 4"])
+left.set_ylim(-0.5, 1.8)
+left.set_xlabel("quantiles")
+left.legend(loc="upper left", ncols=2)
+right.plot(sds, values, color=BLUE, lw=2)
+right.set_ylim(0, None)
+right.set_xlabel("standard deviation of both sets")
+right.set_ylabel("squared MMD")
+plt.show()
+
+# %% [markdown]
+# For narrow quantiles, a difference of 3 separates the two sets completely, and the
+# loss is large. For wide quantiles, the two sets overlap, and the loss is small. This
+# is what we want: a difference of 3 matters less if the quantiles cover a range of 13.
+#
+# ## What this means for your model
+#
+# **The unit of a target matters.** With the energy kernel, the loss has the unit of the
+# data. The same answers in millimetres instead of centimetres give a loss that is 10
+# times larger:
 
 # %%
-mmd = []
-xrange = np.arange(1.0, 100.0, 10)
-for x_m in xrange:
-    # instance of MMD2 class
-    mmd2 = MMD2(kernel="energy")
+expert, simulation = quantiles(0, 1), quantiles(1, 1)
+print(f"in centimetres:  {energy(expert, simulation):.2f}")
+print(f"in millimetres:  {energy(10 * expert, 10 * simulation):.2f}")
 
-    # initialize batches (B), number of samples (N,M)
-    B = 400
-    N, M = (50, 50)
-    diff = 3.0
+# %% [markdown]
+# A target with large numbers can dominate the total loss. Use the argument `weight` of
+# the target, for example of [`el.quantiles`][elicito.specs.quantiles], to balance the
+# targets.
+#
+# **The MMD ignores the order of the values.** This is no problem for quantiles, which
+# are always sorted. If the position of a value has a meaning, use
+# [`el.losses.L2`][elicito.losses.L2]. It compares the first value with the first value,
+# the second with the second, and so on. [`el.correlation`][elicito.specs.correlation]
+# uses it by default.
+#
+# You set the loss of each target with the argument `loss`:
 
-    # draw for samples from two normals (x,y)
-    key, key_x, key_y = jax.random.split(key, 3)
-    x = dist.Normal(loc=float(x_m), scale=0.5).sample(key_x, (B, N))
-    y = dist.Normal(loc=float(x_m - diff), scale=0.5).sample(key_y, (B, M))
+# %%
+target = el.quantiles("y", probs=tuple(PROBS), loss=el.losses.L2, weight=0.5)
 
-    # compute biased, squared mmd for both samples
-    mmd_avg = mmd2(x, y)
-    mmd.append(float(mmd_avg))
-
-plt.plot(xrange, mmd, "-o")
-plt.ylabel("MMD2")
-plt.xlabel("E[x]")
-plt.title("Varying scale but not diff. between samples; E[x]-E[y] = 3")
-plt.ylim(3, 6)
-plt.show()
+# %% [markdown]
+# ## References
+#
+# - Feydy, J., Séjourné, T., Vialard, F. X., Amari, S. I., Trouvé, A., & Peyré, G.
+#   (2019). Interpolating between optimal transport and MMD using Sinkhorn divergences.
+#   *AISTATS 22*, 2681-2690.
+#   [PDF](http://proceedings.mlr.press/v89/feydy19a/feydy19a.pdf)
+# - Gretton, A., Borgwardt, K. M., Rasch, M. J., Schölkopf, B., & Smola, A. (2012). A
+#   kernel two-sample test. *Journal of Machine Learning Research, 13*(1), 723-773.
+#   [PDF](https://www.jmlr.org/papers/volume13/gretton12a/gretton12a.pdf)

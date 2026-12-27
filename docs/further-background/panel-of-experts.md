@@ -64,7 +64,7 @@ It goes to $-\infty$ as $\tau_j$ goes to 0, but the discrepancy at $\delta = 0$ 
 So the search makes all experts equal and $\tau_j$ zero.
 This is the known collapse of a joint mode in a hierarchical model.
 
-## Two stages
+## Two fits
 
 `elicito` keeps $\tau_j$ fixed in each fit.
 The term is then a ridge, $\sum_{j,e} \delta_{j,e}^2 / (2 \tau_j^2)$, and it has a minimum.
@@ -75,7 +75,7 @@ The term is then a ridge, $\sum_{j,e} \delta_{j,e}^2 / (2 \tau_j^2)$, and it has
 3. Fit again with $\tau_j = \hat\tau_j$.
    The ridge now pulls each offset toward 0, as far as the disagreement in the panel allows.
 
-`el.partial(over=..., tau=...)` with a given spread skips the first two stages.
+`el.partial(over=..., tau=...)` with a given spread skips steps 1 and 2.
 
 The loss is a discrepancy, not a likelihood.
 So the weight 1 of the ridge is a choice, not a result.
