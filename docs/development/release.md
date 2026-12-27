@@ -30,6 +30,7 @@ Before version 1.0, a minor version can contain breaking changes.
 3. Build the package, and install it in a new environment outside the repository:
 
     ```sh
+    rm -rf /tmp/elicito-dist
     uv build -o /tmp/elicito-dist
     uv venv -p 3.13 /tmp/elicito-test
     uv pip install -p /tmp/elicito-test /tmp/elicito-dist/*.whl

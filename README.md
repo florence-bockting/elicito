@@ -56,23 +56,13 @@ researchers who develop and compare elicitation methods.
 
 `elicito` needs Python 3.12 or 3.13.
 
-**Install the development version for now.** This page and the latest documentation
-describe the development version, which uses JAX. Releases up to 0.9.0 use
-TensorFlow, and their interface is different.
-
 ```sh
-pip install "elicito[full] @ git+https://github.com/florence-bockting/elicito"
+pip install elicito
 ```
 
 This also installs the dependencies, mainly JAX, NumPyro, Equinox, Optax, `cma`
 and xarray. The full list is in
 [`pyproject.toml`](https://github.com/florence-bockting/elicito/blob/main/pyproject.toml).
-
-To install the latest release instead, run:
-
-```sh
-pip install elicito
-```
 
 Some features need optional dependencies:
 
@@ -110,7 +100,7 @@ The [development guide](https://elicito.readthedocs.io/en/latest/development/) h
 
 We learn the priors of a linear regression with one predictor.
 The expert states quantiles of the outcome at a low, a medium and a high value of
-the predictor. The example needs the development version with the `plots` extra.
+the predictor. The example needs the `plots` extra.
 
 ```python
 import jax.numpy as jnp
