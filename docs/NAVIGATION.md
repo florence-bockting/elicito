@@ -28,7 +28,7 @@ See https://oprypin.github.io/mkdocs-literate-nav/
     - [Initialization of the hyperparameters](further-background/initialization.ipynb)
     - [A panel of experts](further-background/panel-of-experts.md)
 - [Development](development.md)
-- Function reference
+- [Function reference](reference/index.md)
     - [Supported PyMC functions](reference/pymc-supported-functions.md)
-    - [API reference](api/elicito/)
+    - [All modules](api/elicito/)
 - [Changelog](changelog.md)

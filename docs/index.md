@@ -41,7 +41,8 @@ answers of the expert and learns the prior.
 | `seeds`, `epochs`, `B`, `num_samples` | the replications, the length of the training, and the sample sizes |
 | `pool` | how to combine the answers of a panel of experts |
 
-The [API reference](api/elicito/index.md) lists all arguments.
+The entry of [`Elicit`][elicito.elicit.Elicit] explains all arguments. The
+[function reference](reference/index.md) lists all functions by task.
 
 ## Where to go next
 
