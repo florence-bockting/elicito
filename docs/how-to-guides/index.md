@@ -30,7 +30,7 @@ If you are new to `elicito`, start with the [tutorials](../tutorials/index.md).
 
 </div>
 
-The [supported PyMC functions][supported-pymc-functions] are in the reference.
+The [supported PyMC functions][supported-pymc-functions] are in the function reference.
 
 ## Questions to the expert
 

@@ -27,6 +27,17 @@ theme:
         icon: material/brightness-7
         name: Switch to light mode
 
+# These case studies still use TensorFlow, which is not a dependency any more.
+# The files stay in the repository until the pages are rewritten for JAX.
+exclude_docs: |
+  /case-studies/extrasensory-perception.*
+  /case-studies/gcm-categorization.*
+  /case-studies/heuristic-decision-making.*
+  /case-studies/multinomial-processing-trees.*
+  /case-studies/number-concept-development.*
+  /case-studies/psychophysical-functions.*
+  /case-studies/signal-detection-theory.*
+
 # Let autorefs resolve the reference links of the notebooks
 hooks:
   - scripts/notebook_autorefs.py

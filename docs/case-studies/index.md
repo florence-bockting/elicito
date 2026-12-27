@@ -1,34 +1,42 @@
+---
+hide:
+  - toc
+---
+
 # Case studies
 
-## Elicitation
+Each case study elicits a prior for a model from research, from the first question to
+the learned prior. It also teaches one lesson that you can use for your own model.
+If you are new to `elicito`, start with the [tutorials](../tutorials/index.md).
 
-- [How boys grow](human-growth.ipynb): why to ask an expert about heights instead of the
-  parameters of a growth curve, and why to show the expert the whole curve.
+<div class="grid cards link-cards" markdown>
 
-## PyMC models from Bayesian Cognitive Modeling
+-   **[Risk taking in a balloon game (BART)](bart-risk-taking.ipynb)**
 
-These case studies use the models of the book *Bayesian Cognitive Modeling:
-A Practical Course* (Lee & Wagenmakers, 2013). Each case study takes one
-model and:
+    How much risk does a player take?
 
-- translates the PyMC model with `elicito.adapter.pymc`,
-- checks that the translated samples match the samples of `pm.draw`,
-- elicits a prior from one to three experts, and fits the model with PyMC.
+    *Lesson: test a question before you ask it. Many priors can give the same answer.*
 
-- [Memory retention](memory-retention.ipynb) (chapter 10.1): what to do when the
-  answers of the expert do not fit the model, and the prior is a compromise.
-- [Signal detection theory](signal-detection-theory.ipynb) (chapter 11.2)
-- [Psychophysical functions](psychophysical-functions.ipynb) (chapter 12.1)
-- [Extrasensory perception](extrasensory-perception.ipynb) (chapter 13.3)
-- [Multinomial processing trees](multinomial-processing-trees.ipynb) (chapter 14.1)
-- [Risk taking in a balloon game (BART)](bart-risk-taking.ipynb) (chapter 16.1)
-- [The GCM model of categorization](gcm-categorization.ipynb) (chapter 17.2)
-- [Heuristic decision-making](heuristic-decision-making.ipynb) (chapter 18.2)
-- [Number concept development](number-concept-development.ipynb) (chapter 19.1)
+-   **[How boys grow](human-growth.ipynb)**
+
+    How tall is a boy at each age?
+
+    *Lesson: ask about heights, not about parameters. Then show the expert the whole
+    curve.*
+
+-   **[Memory retention](memory-retention.ipynb)**
+
+    How fast do people forget?
+
+    *Lesson: the learned prior does not always match the expert. Find the reason, and let
+    the expert decide.*
+
+</div>
 
 ## Source and licence
 
-The PyMC3 models and the data come from the
+The balloon game and memory retention use models of the book *Bayesian Cognitive
+Modeling* (Lee & Wagenmakers, 2013). The PyMC3 models and the data come from the
 [pymc-resources](https://github.com/pymc-devs/pymc-resources/tree/main/BCM/CaseStudies)
 repository (commit `c24940c`). That repository uses the MIT licence,
 Copyright (c) 2017 Repository Contributors. The folder `data/` keeps the
