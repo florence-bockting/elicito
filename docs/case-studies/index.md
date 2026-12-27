@@ -15,7 +15,8 @@ model and:
 - checks that the translated samples match the samples of `pm.draw`,
 - elicits a prior from one to three experts, and fits the model with PyMC.
 
-- [Memory retention](memory-retention.ipynb) (chapter 10.1)
+- [Memory retention](memory-retention.ipynb) (chapter 10.1): what to do when the
+  answers of the expert do not fit the model, and the prior is a compromise.
 - [Signal detection theory](signal-detection-theory.ipynb) (chapter 11.2)
 - [Psychophysical functions](psychophysical-functions.ipynb) (chapter 12.1)
 - [Extrasensory perception](extrasensory-perception.ipynb) (chapter 13.3)

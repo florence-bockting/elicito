@@ -13,70 +13,42 @@
 # ---
 
 # %% [markdown]
-# # Memory retention
+# # Memory retention: when the expert and the model disagree
 #
-# How fast do people forget? The retention model of Lee & Wagenmakers
-# (2013, chapter 10.1) describes the share of recalled items as an
-# exponential decay over time. This case study takes the PyMC version of
-# the model and uses it in `elicito` with the PyMC adapter.
+# How fast do people forget? We ask an expert, and learn a prior for a forgetting curve
+# from the answers. The learned prior does not match all answers, whatever seed we use.
+# We show how to find the reason, and why such a prior can still be a good prior.
 #
-# The case study has three parts:
-#
-# 1. **Translate.** One call turns the PyMC model into a TensorFlow model.
-# 2. **Validate.** The two models give the same samples. The TensorFlow model
-#    is fast enough for an elicitation.
-# 3. **Elicit.** Three experts give their knowledge about the recall of a
-#    new participant. `elicito` learns a prior from each expert. PyMC then
-#    fits the model with each prior.
-#
-# **Main results**
-#
-# - The two models give the same distributions: the largest KS distance is
-#   0.022.
-# - The translated model draws 10 000 samples about 20 times faster than
-#   PyMC.
-# - The learned priors reproduce the quantiles of the simulated expert 3,
-#   but not all quantiles of experts 1 and 2, who give quantiles directly.
-# - The data dominate all three elicited priors: the posterior means of
-#   $\alpha$ are 0.30 to 0.35 for all four priors.
-# - The posterior predictive check shows that one curve for all
-#   participants does not fit participants 1 and 3.
-#
-# > **Note:** the adapter needs Python 3.12 or later and the optional
-# > dependency `pymc`. Install it with `pip install "elicito[pymc]"`.
+# - **Model:** the retention model of Lee & Wagenmakers (2013, chapter 10.1), in PyMC
+# - **Before you start:**
+#   [Getting started with parametric priors][getting-started-with-parametric-priors] and
+#   [Use a PyMC model][use-a-pymc-model]
+# - **Run time:** about four minutes
 
 # %% tags=["hide"]
 import os
 
-os.environ["TF_ENABLE_ONEDNN_OPTS"] = "0"
-os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
 # mkdocs runs the notebook in the repository root; the data are next to it
 if os.path.isdir("docs/case-studies"):
     os.chdir("docs/case-studies")
 
 # %%
-import time
+import logging
 from typing import Any
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pymc as pm
-import tensorflow as tf
-import tensorflow_probability as tfp
-from scipy import stats
+import pytensor
+import pytensor.tensor as pt
+from scipy import optimize, special, stats
 
 import elicito as el
 from elicito.adapter import pymc as adapter_pymc
 
-SEED = tf.constant([2013, 10], dtype=tf.int32)
-DRAWS = 10_000
-TOL = 0.05  # largest KS distance D that shows agreement
-
 # %% tags=["hide"]
-import logging
-
-# hide the INFO messages of pm.sample; the progress bar stays
-logging.getLogger("pymc").setLevel(logging.WARNING)
+# hide the INFO messages of pm.sample; the import of pymc sets the level
+logging.getLogger("pymc").setLevel(logging.ERROR)
 
 # colours of the figures: one fixed colour for each entity
 BLUE, ORANGE, GREY = "#2a78d6", "#eb6834", "#8a8984"
@@ -96,511 +68,495 @@ plt.rcParams.update(
 # %% [markdown]
 # ## The recall task
 #
-# Participants study a list of 18 items. After a delay, they recall as many
-# items as they can. The data count the recalled items of three
-# participants at nine delays. A fourth participant has no data: the model
-# predicts the recall of this participant.
+# Participants study a list of 18 items. After a delay, they recall as many items as
+# they can. The book gives the data of three participants at nine delays:
 
 # %% tags=["hide"]
-t = np.array([1, 2, 4, 7, 12, 21, 35, 59, 99, 200])  # the ten delays
-n = 18  # items
-k = np.array(
+ITEMS = 18
+t_obs = np.array([1, 2, 4, 7, 12, 21, 35, 59, 99])
+recalled = np.array(
     [
         [18, 18, 16, 13, 9, 6, 4, 4, 4],
         [17, 13, 9, 6, 4, 4, 4, 4, 4],
         [14, 10, 6, 4, 4, 4, 4, 4, 4],
     ]
 )
-ns = 4  # participants, with participant 4 not observed
-ns_obs, nt_obs = k.shape  # the observed participants and delays
-t_obs = t[:nt_obs]
+MARKERS = ("o", "s", "^")
+
+
+def delay_axis(ax: Any) -> None:
+    """Label the axes of a figure with the recalled items for each delay"""
+    ax.set(xscale="log", xlabel="delay (seconds)", ylim=(0, ITEMS + 1))
+    ax.set_xticks(t_obs, t_obs)
+    ax.set_yticks(range(0, ITEMS + 1, 3))
+    ax.minorticks_off()
+
 
 # %% tags=["remove_input"]
 fig, ax = plt.subplots(figsize=(7, 3))
-for i, (counts, marker) in enumerate(zip(k, ("o", "s", "^"))):
-    ax.plot(t_obs, counts, marker=marker, color=BLUE, alpha=0.4 + 0.3 * i)
-    ax.annotate(
-        f"participant {i + 1}",
-        (t_obs[0], counts[0]),
-        xytext=(6, -3),
-        textcoords="offset points",
-        fontsize="small",
+for i, (counts, marker) in enumerate(zip(recalled, MARKERS)):
+    ax.plot(
+        t_obs,
+        counts,
+        marker=marker,
+        color=ORANGE,
+        alpha=0.4 + 0.3 * i,
+        label=f"participant {i + 1}",
     )
-ax.set(
-    xscale="log",
-    xlabel="delay",
-    ylabel=f"recalled items of {n}",
-    ylim=(0, n + 1),
-    xticks=t_obs,
-    xticklabels=t_obs,
-)
-ax.minorticks_off()
-plt.show()
-
-# %% [markdown]
-# Recall drops fast in the first delays. From delay 35 on, all three
-# participants recall 4 items: this is the floor of the curve.
-#
-# ## The model
-#
-# All participants share a decay rate $\alpha$ and a baseline $\beta$. At
-# delay $t$, a participant recalls an item with the probability
-#
-# $$\theta_t = \min\left(1, \exp(-\alpha t) + \beta\right),$$
-#
-# and the number of recalled items is
-# $k_t \sim \operatorname{Binomial}(\theta_t, 18)$. The book gives both
-# parameters a $\operatorname{Beta}(1, 1)$ prior.
-#
-# The model has two outputs. `kij` holds the observed counts. `kij_ppc`
-# holds the predicted counts of all four participants at all ten delays.
-# The PyMC model follows the rules of [Use a PyMC model][use-a-pymc-model]:
-# each input of a prior is a named `pm.Data` node.
-
-# %%
-BOOK_PRIOR = {"alpha_a": 1.0, "alpha_b": 1.0, "beta_a": 1.0, "beta_b": 1.0}
-
-
-def beta_prior(name: str) -> Any:
-    """Add a Beta(1, 1) prior with pm.Data inputs to the model"""
-    return pm.Beta(
-        name, alpha=pm.Data(f"{name}_a", 1.0), beta=pm.Data(f"{name}_b", 1.0)
-    )
-
-
-with pm.Model() as model:
-    alpha = beta_prior("alpha")
-    beta = beta_prior("beta")
-
-    # the observed counts
-    theta = pm.math.exp(-alpha * t_obs) + beta
-    thetaj = pm.Deterministic(
-        "thetaj", pm.math.clip(pm.math.stack([theta] * ns_obs), 0, 1)
-    )
-    pm.Binomial("kij", p=thetaj, n=n, observed=k)
-
-    # the predicted counts of all participants at all delays
-    theta_all = pm.math.minimum(pm.math.exp(-alpha * t) + beta, 1.0)
-    pm.Deterministic(
-        "kij_ppc", pm.Binomial.dist(n=n, p=pm.math.stack([theta_all] * ns))
-    )
-
-# %% [markdown]
-# ## From PyMC to TensorFlow
-#
-# `adapter_pymc.parameters` lists the priors that `elicito` reads.
-# `adapter_pymc.model` returns the translated model. It returns each
-# observed variable and each `pm.Deterministic` by name: here `kij`,
-# `thetaj` and `kij_ppc`.
-
-# %%
-print([(p["name"], p["family"].__name__) for p in adapter_pymc.parameters(model)])
-
-generative_model = adapter_pymc.model(model)()
-
-# %% [markdown]
-# ## Do the two models agree?
-#
-# Both models get the same priors. The TensorFlow model and `pm.draw` each
-# draw 10 000 samples. If the translation is correct, the two samples come
-# from the same distribution.
-#
-# The Kolmogorov-Smirnov (KS) distance $D$ measures the largest difference
-# between the two cumulative distributions. With 10 000 draws, a value
-# below 0.05 shows agreement. For each output, the table shows the largest
-# $D$ of all its elements.
-
-
-# %% tags=["hide"]
-def sample_priors(pymc_model: Any, draws: int, seed: Any) -> Any:
-    """Sample the priors of a PyMC model in TensorFlow, shape (1, draws, P)"""
-    parameters = adapter_pymc.parameters(pymc_model)
-    seeds = tfp.random.split_seed(seed, n=len(parameters))
-    columns = []
-    for parameter, param_seed in zip(parameters, seeds):
-        args = {
-            arg: float(pymc_model[hyper["name"]].get_value())
-            for arg, hyper in parameter["hyperparams"].items()
-        }
-        columns.append(parameter["family"](**args).sample(draws, seed=param_seed))
-    return tf.stack(columns, axis=-1)[None]
-
-
-OUTPUTS = ("thetaj", "kij", "kij_ppc")
-seed_priors, seed_model = tfp.random.split_seed(SEED)
-prior_samples = sample_priors(model, DRAWS, seed_priors)
-tf_out = generative_model(prior_samples, seed=seed_model)
-pm_out = pm.draw([model[name] for name in OUTPUTS], draws=DRAWS, random_seed=1)
-
-# float32 and float64 differ in the last digits: round both, in float64
-samples = {
-    name: {
-        "TensorFlow": np.asarray(tf_out[name][0], dtype=float)
-        .reshape(DRAWS, -1)
-        .round(6),
-        "PyMC": np.asarray(pm_values, dtype=float).reshape(DRAWS, -1).round(6),
-    }
-    for name, pm_values in zip(OUTPUTS, pm_out)
-}
-distance = {
-    name: max(
-        stats.ks_2samp(
-            pair["TensorFlow"][:, j], pair["PyMC"][:, j], method="asymp"
-        ).statistic
-        for j in range(pair["PyMC"].shape[1])
-    )
-    for name, pair in samples.items()
-}
-
-print(f"{'output':<10}{'TensorFlow mean, sd':>22}{'PyMC mean, sd':>18}{'D':>8}")
-for name, pair in samples.items():
-    tf_stats, pm_stats = (
-        f"{values.mean():.2f}, {values.std():.2f}" for values in pair.values()
-    )
-    print(f"{name:<10}{tf_stats:>22}{pm_stats:>18}{distance[name]:>8.3f}")
-assert max(distance.values()) < TOL
-
-# %% tags=["remove_input"]
-DELAY = 4  # index of delay 12
-J = 3 * len(t) + DELAY  # participant 4, delay 12, in the flat kij_ppc
-
-fig, ax = plt.subplots(figsize=(7, 3))
-values_k = np.arange(n + 1)
-for offset, ((label, values), color) in zip(
-    (-0.2, 0.2), zip(samples["kij_ppc"].items(), (BLUE, ORANGE))
-):
-    share = np.bincount(values[:, J].astype(int), minlength=n + 1) / DRAWS
-    ax.bar(values_k + offset, share, width=0.4, color=color, label=label)
-ax.set(
-    xlabel=f"recalled items of participant 4 at delay {t[DELAY]}",
-    ylabel="share of the draws",
-    xticks=values_k,
-    title=f"kij_ppc, D = {distance['kij_ppc']:.3f}",
-)
-ax.grid(axis="x", visible=False)
+delay_axis(ax)
+ax.set_ylabel(f"recalled items of {ITEMS}")
 ax.legend()
 plt.show()
 
 # %% [markdown]
-# The distributions of the two models overlap. Under the book prior, 13 %
-# of the draws recall all 18 items at delay 12: there, the rate
-# $\exp(-\alpha t) + \beta$ is 1.
+# Recall drops fast at first. From a delay of 35 on, all three participants recall 4
+# items. Our source of the data gives no unit for the delays. We use seconds, so that we
+# can ask the expert a clear question.
 #
-# ## How fast is the translated model?
+# ## The model
 #
-# During the elicitation, `elicito` runs the model at each step of the
-# search. A fast model is therefore important. We time one forward pass of
-# 10 000 samples. Each model runs once before the timing, so the time does
-# not include the compilation.
+# The model describes forgetting with two parameters:
 #
-# PyMC draws one sample per call of its compiled function. The TensorFlow
-# model draws all samples in one call.
-
-# %% tags=["hide"]
-REPEATS = 5
-
-draw_pymc = pm.compile([], [model[name] for name in OUTPUTS], random_seed=1)
-
-
-def run_pymc() -> None:
-    """Draw DRAWS samples with the compiled PyMC function"""
-    for _ in range(DRAWS):
-        draw_pymc()
-
-
-def run_tensorflow() -> None:
-    """Draw DRAWS samples with the translated model"""
-    out = generative_model(prior_samples, seed=seed_model)
-    _ = [value.numpy() for value in out.values()]
-
-
-seconds = {}
-for label, run in (("TensorFlow", run_tensorflow), ("PyMC", run_pymc)):
-    run()  # warm-up
-    times = []
-    for _ in range(REPEATS):
-        start = time.perf_counter()
-        run()
-        times.append(time.perf_counter() - start)
-    seconds[label] = float(np.median(times))
-
-# %% tags=["remove_input"]
-fig, ax = plt.subplots(figsize=(7, 1.8))
-labels = list(seconds)
-ax.barh(labels, list(seconds.values()), color=[BLUE, ORANGE], height=0.5)
-for i, value in enumerate(seconds.values()):
-    ax.text(value, i, f"  {value:.2f} s", va="center")
-ax.set(
-    xlabel=f"seconds for {DRAWS:,} draws (median of {REPEATS})",
-    xlim=(0, 1.25 * max(seconds.values())),
-)
-ax.grid(axis="y", visible=False)
-ax.invert_yaxis()
-plt.show()
-
-# %% [markdown]
-# The translated model is about 20 times faster. The exact times depend on
-# the computer and its load.
+# - **Decay rate** $\alpha$ (`alpha`): a large value means that people forget fast.
+# - **Baseline** $\beta$ (`beta`): the share of items that people never forget.
 #
-# ## Three experts
+# After a delay of $t$ seconds, a person recalls each item with the probability
 #
-# Participant 4 has no data, so the experts judge this participant. Each
-# expert gives the median and a plausible interval, the 5 % and the 95 %
-# quantile, of the recalled items at the delays 4, 12 and 59:
+# $$\theta_t = \min\bigl(1,\; e^{-\alpha t} + \beta\bigr),$$
 #
-# - **`k4_t4`, `k4_t12`, `k4_t59`:** "A new person studies 18 items. How many does the
-#   person recall after a delay of 4 (12, 59)?"
-#
-# For the 5 % quantile, the question is: "Give a value that is too low
-# with a probability of 5 %."
-#
-# | Expert | delay 4 | delay 12 | delay 59 |
-# | :-- | :-- | :-- | :-- |
-# | 1 | 15, 16, 18 | 10, 14, 17 | 2, 9, 16 |
-# | 2 | 12, 16, 18 | 7, 14, 18 | 0, 9, 18 |
-# | 3 | simulated | simulated | simulated |
-#
-# Experts 1 and 2 give the quantiles directly, as a real expert does.
-# Expert 2 gives wider intervals than expert 1 at all three delays. Expert
-# 3 is a simulated expert: the quantiles come from the priors
-# $\alpha \sim \operatorname{Beta}(2, 18)$ and
-# $\beta \sim \operatorname{Beta}(4, 16)$.
-#
-# `kappa` weights a spread penalty: the negative mean log standard
-# deviation of the priors. It keeps a prior from collapsing to a point
-# mass. Five replications with different seeds show if the result depends
-# on the seed.
+# so the number of recalled items is Binomial with 18 items. Both parameters are between
+# 0 and 1, so we learn a Beta prior for each one. elicito learns the two inputs `a` and
+# `b` of each Beta prior.
+
 
 # %%
-DELAYS = (2, 4, 7)  # indices of t: the delays 4, 12 and 59
-PROBS = (0.05, 0.50, 0.95)
+DELAYS = (4, 12, 59)  # the delays that we ask the expert about, in seconds
 
 
-def recall_at(j: int) -> Any:
-    """Return a target function that selects delay j of participant 4"""
-
-    def target(kij_ppc: Any) -> Any:
-        return kij_ppc[:, :, 3, j]
-
-    return target
+def recall_probability(alpha: Any, beta: Any, t: Any) -> Any:
+    """Compute the probability to recall an item after t seconds"""
+    return pm.math.minimum(pm.math.exp(-alpha * t) + beta, 1.0)
 
 
-targets = [
-    el.quantiles(f"k4_t{t[j]}", output=recall_at(j), probs=PROBS) for j in DELAYS
-]
+def beta_prior(name: str) -> Any:
+    """Add a Beta prior; elicito learns its two pm.Data inputs"""
+    a = pm.Data(f"{name}_a", 1.0)
+    b = pm.Data(f"{name}_b", 1.0)
+    return pm.Beta(name, alpha=a, beta=b)
 
 
-def simulated_expert(alpha: tuple[float, float], beta: tuple[float, float]) -> Any:
-    """Return the quantiles of participant 4 under known Beta priors"""
-    values = dict(zip(BOOK_PRIOR, (*alpha, *beta)))
-    pm.set_data(values, model=model)
-    counts = pm.draw(model["kij_ppc"][3, list(DELAYS)], draws=10_000, random_seed=2013)
-    pm.set_data(BOOK_PRIOR, model=model)
-    quantiles = np.quantile(counts, PROBS, axis=0).T
-    return {f"k4_t{t[j]}": list(q) for j, q in zip(DELAYS, quantiles)}
+def retention_model() -> pm.Model:
+    """Build the retention model"""
+    with pm.Model() as retention:
+        alpha, beta = beta_prior("alpha"), beta_prior("beta")
+
+        # the data: all participants have the same curve
+        theta = pm.math.stack([recall_probability(alpha, beta, t_obs)] * len(recalled))
+        pm.Binomial("k", n=ITEMS, p=theta, observed=recalled)
+
+        # the answers to the questions: a new person at three delays
+        for t in DELAYS:
+            count = pm.Binomial.dist(n=ITEMS, p=recall_probability(alpha, beta, t))
+            pm.Deterministic(f"recall{t}", count)
+    return retention
 
 
-EXPERTS = {
-    "Expert 1": {"k4_t4": [15, 16, 18], "k4_t12": [10, 14, 17], "k4_t59": [2, 9, 16]},
-    "Expert 2": {"k4_t4": [12, 16, 18], "k4_t12": [7, 14, 18], "k4_t59": [0, 9, 18]},
-    "Expert 3": simulated_expert(alpha=(2, 18), beta=(4, 16)),
+model = retention_model()
+
+# %% [markdown]
+# ## Ask the expert
+#
+# Our expert knows such memory tasks, but has not seen the data. We ask the same
+# question for a delay of 4, 12 and 59 seconds:
+#
+# > "A new person studies 18 items. How many items does this person recall after 4
+# > seconds?"
+#
+# The expert gives five quantiles for each delay. We invented these answers for this
+# page:
+#
+# | question | 10, 25, 50, 75 and 90 % quantile |
+# | :-- | :-- |
+# | `recall4` | 14, 15, 16, 17, 18 |
+# | `recall12` | 10, 12, 14, 15, 17 |
+# | `recall59` | 4, 6, 9, 11, 13 |
+#
+# The expert explains: "After a few seconds, people have lost only one or two items.
+# After a minute, they still know about half of the list."
+#
+# We learn the prior three times, each time with another seed:
+
+# %%
+PROBS = (0.1, 0.25, 0.5, 0.75, 0.9)
+answers = {
+    "recall4": [14, 15, 16, 17, 18],
+    "recall12": [10, 12, 14, 15, 17],
+    "recall59": [4, 6, 9, 11, 13],
 }
 
-# %%
-fits = {}
-for expert, quantiles in EXPERTS.items():
-    eliobj = el.Elicit(
-        model, targets, seeds=(1, 2, 3, 4, 5), epochs=400, kappa=0.1, verbose=False
-    )
-    fits[expert] = eliobj.fit(quantiles)
+
+def learn_prior(model: pm.Model) -> Any:
+    """Learn the prior from the quantiles of the expert, with three seeds"""
+    targets = [el.quantiles(name, probs=PROBS) for name in answers]
+    eliobj = el.Elicit(model, targets, seeds=(1, 2, 3), epochs=400, verbose=False)
+    return eliobj.fit(answers)
+
+
+fit = learn_prior(model)
+
+
+# %% tags=["hide"]
+def print_answers(model: pm.Model, fit: Any) -> None:
+    """Print the answers of the expert, and the quantiles of each learned prior"""
+    tables = []
+    for i in range(3):
+        adapter_pymc.set_hyperparameters(model, fit, i)
+        draws = pm.draw([model[name] for name in answers], draws=10_000, random_seed=1)
+        tables.append(np.quantile(draws, PROBS, axis=1).T)
+    print(f"{'':<10}{'':<9}" + "".join(f"{f'{p:.0%}':>6}" for p in PROBS))
+    for row, (name, answer) in enumerate(answers.items()):
+        rows = {"expert": np.array(answer)}
+        rows |= {f"seed {i + 1}": table[row] for i, table in enumerate(tables)}
+        for j, (label, values) in enumerate(rows.items()):
+            print(
+                f"{name if j == 0 else '':<10}{label:<9}"
+                + "".join(f"{value:>6.0f}" for value in values)
+            )
+    misses = [np.abs(table - list(answers.values())).sum() for table in tables]
+    print("\ntotal miss, summed over the 15 quantiles:")
+    print(", ".join(f"seed {i + 1}: {m:.0f} items" for i, m in enumerate(misses)))
+
 
 # %% [markdown]
-# ## Did the elicitation succeed?
-#
-# The loss must go down and level off. The elicited quantiles must be near
-# the quantiles of the expert: this is the check of the elicitation.
+# Do the learned priors match the answers of the expert?
 
 # %% tags=["remove_input"]
-for expert, fit in fits.items():
-    fig, _ = fit.plot.loss(figsize=(7, 2.6))
-    fig.suptitle(expert)
-    plt.show()
-    fig, _ = fit.plot.elicits(cols=3, figsize=(9, 2.8))
-    fig.suptitle(expert)
-    plt.show()
+print_answers(model, fit)
 
 # %% [markdown]
-# - **Expert 3.** All nine elicited quantiles are on the diagonal. The
-#   quantiles come from priors of the model, so the model can give them.
-# - **Experts 1 and 2.** Some elicited quantiles are off the diagonal. At
-#   delay 4, both experts give a median of 16, and the model gives 18. For
-#   expert 1 at delay 12, the 5 % quantile is about 8 instead of 10. The
-#   learned priors give the best compromise that the search finds.
+# No. After 4 seconds, the expert expects 16 items, but all three seeds give 18. After
+# 12 seconds, the expert expects 14 items, and the seeds give 12. All seeds miss the
+# answers in the same way.
 #
-# ## From prior to posterior
+# ## Is it the search or the model?
 #
-# We now give each elicited prior back to the PyMC model with
-# `pm.set_data`. PyMC then fits the model to the data. The book prior,
-# $\operatorname{Beta}(1, 1)$, is the reference. We use the replication with
-# the lowest loss.
+# There are two possible reasons:
 #
-# Where $\exp(-\alpha t) + \beta$ exceeds 1, the rate is 1, and an observed
-# count below 18 has zero probability. A random start of the sampler can
-# therefore fail. `INITVALS` starts every chain in the region of the
-# posterior. The model gives divergences at the default `target_accept`,
-# with any prior, so all runs use 0.95.
+# - **The search:** a matching prior exists, but elicito did not find it.
+# - **The model:** no prior matches the answers.
+#
+# Three seeds with the same miss point to the model. This model
+# has only four hyperparameters, so we can check it with a second search. We compute the
+# quantiles directly from the model, without elicito, and minimize the total miss with a
+# global optimizer. We run it three times:
+
+
+# %% tags=["hide"]
+def smallest_miss() -> list[float]:
+    """Search the Beta priors with the smallest total miss, with three seeds"""
+    a, b = pt.dvector(), pt.dvector()
+    shares = pytensor.function([a, b], [recall_probability(a, b, t) for t in DELAYS])
+    points = stats.qmc.Sobol(2, seed=1).random(2**9)
+    k = np.arange(ITEMS + 1)
+
+    def quantiles(log_inputs: Any) -> Any:
+        a1, b1, a2, b2 = np.exp(log_inputs)
+        alphas = special.betaincinv(a1, b1, points[:, 0])
+        betas = special.betaincinv(a2, b2, points[:, 1])
+        rows = []
+        for theta in shares(alphas, betas):
+            theta = np.clip(theta, 0, 1)[:, None]  # noqa: PLW2901
+            cdf = special.bdtr(k, ITEMS, theta).mean(axis=0)
+            rows.append([np.argmax(cdf >= p - 1e-9) for p in PROBS])
+        return np.array(rows)
+
+    expert = np.array(list(answers.values()))
+    results = []
+    for seed in (1, 2, 3):
+        best = optimize.differential_evolution(
+            lambda x: np.abs(quantiles(x) - expert).sum(),
+            bounds=[(np.log(0.05), np.log(400))] * 4,
+            seed=seed,
+            maxiter=60,
+            polish=False,
+        )
+        results.append(best.fun)
+    return results
+
 
 # %%
-PRIORS = {"Book": BOOK_PRIOR}
-PRIORS |= {expert: fit.hyperparameters() for expert, fit in fits.items()}
+for i, miss in enumerate(smallest_miss()):
+    print(f"search {i + 1}: total miss of {miss:.0f} items")
 
-for label, prior in PRIORS.items():
-    print(f"{label:<10}" + "  ".join(f"{k} {v:.2f}" for k, v in prior.items()))
+# %% [markdown]
+# No search comes close to 0. The best prior still misses the answers by 11 items, which
+# is only a little better than the prior of elicito. So the search is not the problem:
+# the answers do not fit the model.
+#
+# ## Why do the answers not fit the model?
+#
+# The expert says that a person still knows about half of the list after a minute, so
+# $\beta$ must be close to 0.5. We take $\beta = 0.5$, and compute the decay rate from
+# each of the other two medians:
+#
+# - **16 items after 4 seconds** needs $\alpha = 0.24$. Then the person recalls only 10
+#   items after 12 seconds, but the expert says 14.
+# - **14 items after 12 seconds** needs $\alpha = 0.11$. Then the person recalls all 18
+#   items after 4 seconds, but the expert says 16.
+#
+# In this model, people forget fast until they reach the baseline. The expert expects
+# that they forget slowly over the whole minute. These two views are not consistent.
+#
+# elicito can only learn priors that are possible in the model. If the expectations of
+# the expert are not consistent with the model, the learned prior is a compromise.
+#
+# ## Show the expert what the prior predicts
+#
+# Is this compromise good enough? The expert decides. We show the expert what the
+# learned prior predicts for all delays, next to the answers:
 
-# %%
-PARAMETERS = ("alpha", "beta")
-INITVALS = {"alpha": 0.3, "beta": 0.2}
 
-posteriors, predictives = {}, {}
-for label, prior in PRIORS.items():
-    with model:
-        pm.set_data(prior)
-        idata = pm.sample(
-            1000,
-            tune=1000,
-            chains=4,
-            target_accept=0.95,
-            initvals=INITVALS,
-            random_seed=1,
-            progressbar=True,
-        )
-        pm.sample_posterior_predictive(
-            idata, extend_inferencedata=True, random_seed=1, progressbar=False
-        )
-    posteriors[label] = idata
-    predictives[label] = idata.posterior_predictive
+# %% tags=["hide"]
+def draw_counts(t: Any) -> Any:
+    """Draw the recalled items of new persons from the best learned prior"""
+    adapter_pymc.set_hyperparameters(model, fit, "best")
+    alphas, betas = pm.draw([model["alpha"], model["beta"]], 10_000, random_seed=1)
+    theta = recall_probability(alphas[:, None], betas[:, None], np.array(t, float))
+    return np.random.default_rng(1).binomial(ITEMS, theta.eval())
 
-print(
-    f"{'prior':<10}{'parameter':<10}{'mean':>6}{'90 % interval':>16}{'divergences':>13}"
+
+# %% tags=["remove_input"]
+t_grid = np.geomspace(1, 99, 60)
+low, mid, high = np.quantile(draw_counts(t_grid), (0.1, 0.5, 0.9), axis=0)
+expert_low, _, expert_mid, _, expert_high = np.array(list(answers.values())).T
+
+fig, ax = plt.subplots(figsize=(7, 3.2))
+ax.fill_between(t_grid, low, high, color=BLUE, alpha=0.25, lw=0)
+ax.plot(t_grid, mid, color=BLUE, lw=2, label="prior, median and 80 % interval")
+ax.errorbar(
+    DELAYS,
+    expert_mid,
+    yerr=(expert_mid - expert_low, expert_high - expert_mid),
+    fmt="o",
+    color=ORANGE,
+    capsize=3,
+    label="expert, median and 80 % interval",
 )
-for label, idata in posteriors.items():
-    divergences = int(idata.sample_stats["diverging"].sum())
-    for name in PARAMETERS:
-        values = idata.posterior[name].values.ravel()
-        low, high = np.quantile(values, [0.05, 0.95])
-        print(
-            f"{label:<10}{name:<10}{values.mean():>6.2f}"
-            f"{f'{low:.2f}, {high:.2f}':>16}{divergences:>13}"
-        )
-
-# %% tags=["remove_input"]
-SYMBOL = {"alpha": r"$\alpha$", "beta": r"$\beta$"}
-x_grid = np.linspace(0, 1, 1000)
-
-fig, axs = plt.subplots(len(PARAMETERS), len(PRIORS), figsize=(10, 4.5), sharex=True)
-for row, name in enumerate(PARAMETERS):
-    for col, (label, prior) in enumerate(PRIORS.items()):
-        ax = axs[row, col]
-        density = stats.beta(prior[f"{name}_a"], prior[f"{name}_b"]).pdf(x_grid)
-        ax.fill_between(x_grid, density, color=GREY, alpha=0.3, lw=0)
-        ax.plot(x_grid, density, color=GREY, lw=1.5, label="prior")
-        heights, *_ = ax.hist(
-            posteriors[label].posterior[name].values.ravel(),
-            bins=np.linspace(0, 1, 200),
-            density=True,
-            histtype="stepfilled",
-            color=BLUE,
-            alpha=0.6,
-            label="posterior",
-        )
-        # a Beta density with a parameter below 1 is infinite at a bound
-        ax.set(xlim=(0, 1), ylim=(0, 1.3 * heights.max()))
-        if row == 0:
-            ax.set_title(label)
-        if col == 0:
-            ax.set_ylabel(f"density of {SYMBOL[name]}")
-axs[0, 0].legend()
-fig.tight_layout()
+delay_axis(ax)
+ax.set_ylabel(f"recalled items of {ITEMS}")
+ax.legend(loc="lower left")
 plt.show()
 
+print("prior, delays that we did not ask about")
+print(f"{'delay':<8}" + "".join(f"{f'{p:.0%}':>6}" for p in PROBS))
+for t, row in zip(
+    (1, 30, 200), np.quantile(draw_counts((1, 30, 200)), PROBS, axis=0).T
+):
+    print(f"{f'{t} s':<8}" + "".join(f"{value:>6.0f}" for value in row))
+
 # %% [markdown]
-# The posteriors of the four priors are almost the same. The mean of
-# $\alpha$ is 0.35 (book), 0.30 (expert 1), 0.33 (expert 2) and 0.30
-# (expert 3). The mean of $\beta$ is 0.21 to 0.24. The elicited priors of
-# $\alpha$ put most mass below 0.2, but the 27 observed counts move the
-# posterior to about 0.3. With `target_accept=0.95`, PyMC still reports 5
-# to 10 divergences for each prior.
+# The prior shows the typical shape of the model: recall is perfect for the first
+# seconds, then it drops fast, and then it stays at the baseline. The medians of the
+# expert are 2 items lower after 4 seconds, and 2 items higher after 12 seconds. After
+# 59 seconds, they agree.
+#
+# The expert says: "I expected that people forget more slowly. But a difference of two
+# items is small, and a fast drop is plausible too." So we keep the prior. Otherwise, we
+# would ask the expert which answer to change, as in the
+# [balloon game](bart-risk-taking.ipynb).
+#
+# ## Does the prior matter?
+#
+# We fit the model to the 27 counts in PyMC with two priors: the prior of the book,
+# which is Beta(1, 1) for both parameters, and the elicited prior.
+#
+# Where the model cuts the sum to 1, every count below 18 is impossible, and the sampler
+# cannot start there. So we choose the start values, and let the sampler take smaller
+# steps with a higher `target_accept`:
+
+# %%
+posteriors = {}
+for prior in ("book", "elicited"):
+    retention = retention_model()
+    if prior == "elicited":
+        adapter_pymc.set_hyperparameters(retention, fit, "best")
+    with retention:
+        posteriors[prior] = pm.sample(
+            2000,
+            tune=2000,
+            chains=4,
+            cores=1,
+            target_accept=0.99,
+            initvals={"alpha": 0.3, "beta": 0.2},
+            random_seed=1,
+            progressbar=False,
+        )
+
+# %% tags=["hide"]
+# check the sampler against the exact posterior on a grid
+learned = {name: float(value) for name, value in fit.hyperparameters().items()}
+grid = np.linspace(0.0025, 0.9975, 399)
+grid_alpha, grid_beta = (g.ravel() for g in np.meshgrid(grid, grid))
+theta = recall_probability(grid_alpha[:, None], grid_beta[:, None], t_obs.astype(float))
+loglik = stats.binom.logpmf(recalled[:, None, :], ITEMS, theta.eval()).sum(axis=(0, 2))
+for prior, idata in posteriors.items():
+    weights = loglik.copy()
+    if prior == "elicited":
+        weights += stats.beta(learned["alpha_a"], learned["alpha_b"]).logpdf(grid_alpha)
+        weights += stats.beta(learned["beta_a"], learned["beta_b"]).logpdf(grid_beta)
+    weights = np.exp(weights - weights.max())
+    summary = pm.stats.summary(idata, var_names=["alpha", "beta"], round_to="none")
+    assert (summary["r_hat"].astype(float) < 1.02).all()  # noqa: PLR2004
+    for name, values in (("alpha", grid_alpha), ("beta", grid_beta)):
+        exact = np.average(values, weights=weights)
+        draws = idata.posterior[name].values
+        assert abs(draws.mean() - exact) < 0.005  # noqa: PLR2004
+
+# %% tags=["remove_input"]
+print(f"{'':<10}{'':>12}{'mean and 90 % interval':^42}")
+print(f"{'prior':<10}{'divergences':>12}{'decay rate':>21}{'baseline':>21}")
+for prior, idata in posteriors.items():
+    cells = []
+    for name in ("alpha", "beta"):
+        values = idata.posterior[name].values
+        low, high = np.quantile(values, (0.05, 0.95))
+        cells.append(f"{values.mean():.2f} [{low:.2f}, {high:.2f}]")
+    divergences = int(idata.sample_stats["diverging"].sum())
+    print(f"{prior:<10}{divergences:>12}{cells[0]:>21}{cells[1]:>21}")
+
+# %% [markdown]
+# The prior makes a small difference. The posterior mean of the decay rate is 0.35 with
+# the prior of the book, and 0.32 with the elicited prior. The 90 % interval is slightly
+# narrower with the elicited prior.
+#
+# The elicited prior has a mean decay rate of 0.16. So the three participants forget
+# faster than the expert expects: participants 2 and 3 lose at least half of the items
+# in the first 4 seconds.
+#
+# The sampler reports one divergence for each prior. We compared the posterior means
+# with an exact calculation on a grid, and they agree.
 #
 # ## Does the model fit the data?
 #
-# A posterior predictive check simulates new data from the fitted model,
-# once for each posterior draw. The figure repeats the first figure, with
-# one panel for each prior.
-#
-# The dots are the observed counts of the three participants. The model
-# has no differences between the participants, so one band shows the 90 %
-# interval of a new participant, at all ten delays.
+# We simulate a new person from each posterior draw with the elicited prior, and compare
+# them with the three participants:
 
 # %% tags=["remove_input"]
-fig, axs = plt.subplots(1, len(PRIORS), figsize=(10, 3), sharey=True)
-for ax, (label, idata) in zip(axs, posteriors.items()):
-    new = idata.posterior["kij_ppc"].values.reshape(-1, ns, len(t))[:, 3]
-    low, mid, high = np.quantile(new, [0.05, 0.5, 0.95], axis=0)
-    ax.fill_between(t, low, high, color=BLUE, alpha=0.25, lw=0, label="predicted")
-    ax.plot(t, mid, color=BLUE, lw=1.5)
-    for i, marker in enumerate(("o", "s", "^")):
-        ax.plot(t_obs, k[i], marker, color=ORANGE, ms=4, alpha=0.4 + 0.3 * i)
-    ax.set(
-        title=label,
-        xscale="log",
-        xlabel="delay",
-        ylim=(0, n + 1),
-        xticks=t[::3],
-        xticklabels=t[::3],
+draws = posteriors["elicited"].posterior
+alphas, betas = (draws[name].values.reshape(-1, 1) for name in ("alpha", "beta"))
+theta = recall_probability(alphas, betas, t_obs.astype(float)).eval()
+new = np.random.default_rng(1).binomial(ITEMS, theta)
+low, mid, high = np.quantile(new, (0.05, 0.5, 0.95), axis=0)
+
+fig, ax = plt.subplots(figsize=(7, 3.2))
+ax.fill_between(t_obs, low, high, color=BLUE, alpha=0.25, lw=0)
+ax.plot(t_obs, mid, color=BLUE, lw=2, label="model, median and 90 % interval")
+for i, (row, marker) in enumerate(zip(recalled, MARKERS)):
+    ax.plot(
+        t_obs,
+        row,
+        marker,
+        color=ORANGE,
+        alpha=0.4 + 0.3 * i,
+        label=f"participant {i + 1}",
     )
-    ax.minorticks_off()
-axs[0].set_ylabel(f"recalled items of {n}")
-axs[0].legend(loc="upper right")
-fig.tight_layout()
+delay_axis(ax)
+ax.set_ylabel(f"recalled items of {ITEMS}")
+ax.legend()
 plt.show()
 
+print("delays with a count outside the 90 % interval")
+for i, row in enumerate(recalled):
+    print(f"participant {i + 1}: {t_obs[(row < low) | (row > high)].tolist()}")
+
 # %% [markdown]
-# The four panels are almost the same: the data dominate the priors. The
-# observed counts of participant 2 (squares) follow the median. Participant
-# 1 (circles) recalls more items than the band at the delays 2 to 12.
-# Participant 3 (triangles) recalls fewer at the delays 1 to 4. The model
-# has one decay rate for all participants. The differences between the
-# participants need a model with individual differences, as model 10.2 of
-# the book.
+# Not completely. Participant 1 recalls more items than the model predicts at the delays
+# 2 to 12, and participant 3 recalls fewer at the delays 1 and 2. The model has one
+# curve for all participants, so no prior can remove this misfit. The book continues
+# with a model in which each participant has a different curve (chapter 10.2).
 #
-# ## Takeaways
+# ## The learned prior
 #
-# - **Translation.** One call translates the PyMC model. The largest KS
-#   distance of the three outputs is 0.022.
-# - **Speed.** The translated model is about 20 times faster than PyMC.
-# - **Direct quantiles.** The learned prior may not reproduce all
-#   quantiles that an expert gives directly. The elicitation check shows
-#   which quantiles it misses.
-# - **Posterior predictive check.** The check shows a misfit that no prior
-#   can repair: the model has no differences between the participants.
+# These are the priors that we elicited from the expert. They come from the seed with
+# the lowest loss:
+
+# %% tags=["remove_input"]
+for name, label in (("alpha", "decay rate"), ("beta", "baseline")):
+    a, b = learned[f"{name}_a"], learned[f"{name}_b"]
+    beta_dist = stats.beta(a, b)
+    print(f"{label:<12}{name:<6}~ Beta(a = {a:.2f}, b = {b:.2f})", end="")
+    print(f"   mean {beta_dist.mean():.2f}, sd {beta_dist.std():.2f}")
+
+# %% [markdown]
+# ## What we learned
+#
+# - **Compare the learned prior with the answers.** A fit always returns a prior, also
+#   if this prior does not match the expert.
+# - **Find out why they differ.** Look for the same miss in several seeds. For a small
+#   model, run a second search.
+# - **A prior does not have to match every answer.** elicito can only learn priors that
+#   are possible in the model. If the expert expects something else, the prior is a
+#   compromise.
+# - **Let the expert decide.** Show what the prior predicts, and ask if the differences
+#   are acceptable.
+#
+# ## Limits
+#
+# - A second search is only possible for a model with few hyperparameters.
+# - The model has the same curve for all participants.
 #
 # ## Appendix
 #
-# The PyMC3 model comes from the notebook
-# [MemoryRetention.ipynb](https://github.com/pymc-devs/pymc-resources/blob/main/BCM/CaseStudies/MemoryRetention.ipynb)
-# of pymc-resources (MIT licence). See the [case studies](index.md) for the
-# credit.
+# ### Check of the translation
+#
+# `elicito` translates the PyMC model into JAX. We draw 10 000 samples from each version
+# of the model, with Beta(1, 1) priors. The table compares the means. It also
+# shows the largest difference $D$ between the two cumulative distributions
+# (Kolmogorov-Smirnov distance):
 
-# %%
+# %% tags=["remove_input"]
+import jax
+import numpyro.distributions as dist
+
+DRAWS = 10_000
+check_model = retention_model()
+translated = adapter_pymc.model(check_model)()
+
+keys = jax.random.split(jax.random.key(10), 3)
+prior_draws = {
+    name: dist.Beta(1.0, 1.0).sample(key, (DRAWS,))
+    for name, key in zip(("alpha", "beta"), keys)
+}
+jax_out = jax.vmap(lambda draw, key: translated(**draw, key=key))(
+    prior_draws, jax.random.split(keys[2], DRAWS)
+)
+pm_out = pm.draw([check_model[name] for name in answers], draws=DRAWS, random_seed=1)
+
+print(f"{'output':<10}{'JAX mean':>10}{'PyMC mean':>11}{'D':>8}")
+for name, pm_values in zip(answers, pm_out):
+    pair = [np.asarray(values, dtype=float) for values in (jax_out[name], pm_values)]
+    distance = stats.ks_2samp(*pair, method="asymp").statistic
+    print(f"{name:<10}{pair[0].mean():>10.2f}{pair[1].mean():>11.2f}{distance:>8.3f}")
+    assert distance < 0.03  # noqa: PLR2004
+
+# %% [markdown]
+# ### Source and versions
+#
+# The PyMC model and the data come from the notebook
+# [MemoryRetention.ipynb](https://github.com/pymc-devs/pymc-resources/blob/main/BCM/CaseStudies/MemoryRetention.ipynb)
+# of pymc-resources (MIT licence). See the [case studies](index.md) for the credit. We
+# added the learned Beta priors and the outputs for the questions.
+
+# %% tags=["remove_input"]
 import importlib.metadata
 import sys
 
 print(f"Python {sys.version.split()[0]}")
-for package in ("elicito", "pymc", "tensorflow", "tensorflow-probability"):
+for package in ("elicito", "pymc", "jax", "numpyro"):
     print(f"{package} {importlib.metadata.version(package)}")
 
 # %% [markdown]
 # ## References
 #
-# - Lee, M. D., & Wagenmakers, E.-J. (2013). *Bayesian Cognitive Modeling: A
-#   Practical Course*. Cambridge University Press.
+# - Lee, M. D., & Wagenmakers, E.-J. (2013). *Bayesian Cognitive Modeling: A Practical
+#   Course*. Cambridge University Press.
