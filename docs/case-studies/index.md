@@ -2,7 +2,8 @@
 
 ## Elicitation
 
-- [The human growth model](human-growth.ipynb): a prior for the Preece-Baines model, from five simulated experts.
+- [How boys grow](human-growth.ipynb): why to ask an expert about heights instead of the
+  parameters of a growth curve, and why to show the expert the whole curve.
 
 ## PyMC models from Bayesian Cognitive Modeling
 
