@@ -596,7 +596,10 @@ def prior_marginals(
     **kwargs: Any,
 ) -> tuple["matplotlib.figure.Figure", np.ndarray[Any, Any]]:
     """
-    Plot the learned prior of each model parameter, for each replication.
+    Plot the learned prior of each model parameter.
+
+    The plot shows one line for each replication. It leaves out a replication
+    that stopped early with a loss of NaN.
 
     Parameters
     ----------

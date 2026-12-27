@@ -21,7 +21,7 @@ If you are new to `elicito`, start with the [tutorials](../tutorials/index.md).
 | Function | What it does |
 | :-- | :-- |
 | [`el.prior`][elicito.specs.prior] | sets the prior family of one parameter, and names its hyperparameters |
-| [`el.hyper`][elicito.specs.hyper] | gives a hyperparameter bounds, or shares it between priors |
+| [`el.hyper`][elicito.specs.hyper] | sets the bounds of a hyperparameter, or shares it between priors |
 | [`el.flow`][elicito.specs.flow] | sets the normalizing flow that learns a joint prior |
 
 ## Ask the expert
@@ -54,7 +54,7 @@ For one expert, `eliobj.fit` returns a `Fit` object, here called `fit`.
 | [`fit.summary`][elicito.fit.Fit.summary] | returns the learned priors and their fit to the expert |
 | [`fit.hyperparameters`][elicito.fit.Fit.hyperparameters] | returns the learned hyperparameters by name |
 | [`fit.sample`][elicito.fit.Fit.sample] | simulates parameters and model outputs from the learned prior |
-| [`fit.best`][elicito.fit.Fit.best] | returns the index of the seed with the lowest loss |
+| [`fit.best`][elicito.fit.Fit.best] | returns the index of the replication with the lowest loss (the first seed has the index 0) |
 | [`fit.results`][elicito.fit.Fit.results] | holds the stored results of all seeds |
 | [`fit.eliobj`][elicito.fit.Fit.eliobj] | holds the `Elicit` object of the fit |
 | [`el.utils.add_derived`][elicito.utils.add_derived] | adds a parameter that you compute from other parameters to the samples |
@@ -71,7 +71,7 @@ Each plot is a method of `fit.plot`. The plots need the extra `plots`.
 | [`fit.plot.loss`][elicito.plots.loss] | the loss in each epoch |
 | [`fit.plot.hyperparameter`][elicito.plots.hyperparameter] | the hyperparameters in each epoch |
 | [`fit.plot.marginals`][elicito.plots.marginals] | the mean and the standard deviation of a joint prior in each epoch |
-| [`fit.plot.prior_marginals`][elicito.plots.prior_marginals] | the learned prior of each parameter, for each seed |
+| [`fit.plot.prior_marginals`][elicito.plots.prior_marginals] | the learned prior of each parameter, for each seed that did not fail |
 | [`fit.plot.prior_joint`][elicito.plots.prior_joint] | the learned priors, and each pair of parameters |
 | [`fit.plot.priorpredictive`][elicito.plots.priorpredictive] | the distribution of a model output under the learned prior |
 | [`fit.plot.prior_averaging`][elicito.plots.prior_averaging] | the average of the priors of all seeds, with the weight of each seed |
@@ -80,7 +80,10 @@ Each plot is a method of `fit.plot`. The plots need the extra `plots`.
 ## Panels
 
 For a panel of experts, `eliobj.fit` returns a `Panel` object, here called `panel`.
-`panel["name"]` returns the fit of one expert.
+What it holds depends on the argument `pool` of `el.Elicit`:
+
+- Without pooling (`pool=None`), `panel["name"]` returns the `Fit` of one expert.
+- With pooling, the panel has one joint fit, and `panel.plot` has its plots.
 
 | Function | What it does |
 | :-- | :-- |
@@ -88,7 +91,7 @@ For a panel of experts, `eliobj.fit` returns a `Panel` object, here called `pane
 | [`panel.hyperparameters`][elicito.fit.Panel.hyperparameters] | returns the hyperparameters of the panel, or of one expert |
 | [`panel.offsets`][elicito.fit.Panel.offsets] | returns how far each expert is from the panel |
 | [`panel.population_prior`][elicito.fit.Panel.population_prior] | samples the prior of the whole panel |
-| [`panel.plot`][elicito.fit.Panel.plot] | has the plots of the joint fit |
+| [`panel.plot`][elicito.fit.Panel.plot] | has the plots of the joint fit; only with pooling |
 
 ## PyMC
 
