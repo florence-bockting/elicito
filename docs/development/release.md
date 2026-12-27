@@ -38,7 +38,11 @@ Before version 1.0, a minor version can contain breaking changes.
 
     Do the same for the other Python versions that `pyproject.toml` allows.
 
-4. Run the example of the README in this environment. It needs the extra `plots`.
+4. Install the extra `plots` in this environment. Then run the example of the README.
+
+    ```sh
+    uv pip install -p /tmp/elicito-test "$(ls /tmp/elicito-dist/*.whl)[plots]"
+    ```
 
 ## Release on PyPI
 

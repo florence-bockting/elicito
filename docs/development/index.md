@@ -11,11 +11,11 @@ The page [Release a version](release.md) is for maintainers.
 ## Set up the project
 
 You need [git](https://git-scm.com/), `make` and
-[uv](https://docs.astral.sh/uv/getting-started/installation/). Fork the repository if you
-cannot push to it. Then run:
+[uv](https://docs.astral.sh/uv/getting-started/installation/). Fork the repository
+on GitHub. Then clone your fork, with your GitHub name in the address:
 
 ```sh
-git clone https://github.com/florence-bockting/elicito.git
+git clone https://github.com/<your-name>/elicito.git
 cd elicito
 make virtual-environment
 ```
