@@ -598,7 +598,7 @@ def prior_marginals(
     """
     Plot the learned prior of each model parameter.
 
-    The plot shows one line for each replication. It leaves out a replication
+    The plot shows the density of each replication. It leaves out a replication
     that stopped early with a loss of NaN.
 
     Parameters
