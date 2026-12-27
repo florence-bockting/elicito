@@ -515,7 +515,8 @@ for name, label in LABELS.items():
 # \text{age} = t_* + \frac{1}{s_1 - s_0} \log\frac{s - s_0}{s_1 - s}.$$
 #
 # If the root does not exist, the curve has no growth spurt. The code then sets the root
-# to 0.
+# to 0, so the age has no meaning for this boy. Under the learned priors, this happens
+# for at most 0.1 % of the boys, too few to change the quantiles.
 #
 # ### Changes to the model of Hartmann et al.
 #
