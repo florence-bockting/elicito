@@ -596,7 +596,7 @@ def prior_marginals(
     **kwargs: Any,
 ) -> tuple["matplotlib.figure.Figure", np.ndarray[Any, Any]]:
     """
-    Plot the convergence of each hyperparameter across epochs.
+    Plot the learned prior of each model parameter, for each replication.
 
     Parameters
     ----------
