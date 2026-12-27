@@ -12,14 +12,14 @@ model and:
 
 - translates the PyMC model with `elicito.adapter.pymc`,
 - checks that the translated samples match the samples of `pm.draw`,
-- elicits a prior from two or three experts, and fits the model with PyMC.
+- elicits a prior from one to three experts, and fits the model with PyMC.
 
 - [Memory retention](memory-retention.ipynb) (chapter 10.1)
 - [Signal detection theory](signal-detection-theory.ipynb) (chapter 11.2)
 - [Psychophysical functions](psychophysical-functions.ipynb) (chapter 12.1)
 - [Extrasensory perception](extrasensory-perception.ipynb) (chapter 13.3)
 - [Multinomial processing trees](multinomial-processing-trees.ipynb) (chapter 14.1)
-- [The BART model of risk taking](bart-risk-taking.ipynb) (chapter 16.1)
+- [Risk taking in a balloon game (BART)](bart-risk-taking.ipynb) (chapter 16.1)
 - [The GCM model of categorization](gcm-categorization.ipynb) (chapter 17.2)
 - [Heuristic decision-making](heuristic-decision-making.ipynb) (chapter 18.2)
 - [Number concept development](number-concept-development.ipynb) (chapter 19.1)

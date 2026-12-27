@@ -25,7 +25,7 @@ See https://oprypin.github.io/mkdocs-literate-nav/
     - [Psychophysical functions](case-studies/psychophysical-functions.ipynb)
     - [Extrasensory perception](case-studies/extrasensory-perception.ipynb)
     - [Multinomial processing trees](case-studies/multinomial-processing-trees.ipynb)
-    - [The BART model of risk taking](case-studies/bart-risk-taking.ipynb)
+    - [Risk taking in a balloon game (BART)](case-studies/bart-risk-taking.ipynb)
     - [The GCM model of categorization](case-studies/gcm-categorization.ipynb)
     - [Heuristic decision-making](case-studies/heuristic-decision-making.ipynb)
     - [Number concept development](case-studies/number-concept-development.ipynb)

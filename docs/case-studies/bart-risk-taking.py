@@ -13,32 +13,18 @@
 # ---
 
 # %% [markdown]
-# # The BART model of risk taking
+# # Risk taking in a balloon game (BART)
 #
-# How much risk does a person take, and how strictly do they keep to their
-# plan? The BART model of Lee & Wagenmakers (2013, chapter 16) answers these
-# questions from a simple balloon game. This case study takes the PyMC
-# version of the model and uses it in `elicito` with the PyMC adapter.
+# How much risk does a player take in a balloon game, and how strictly does the player
+# follow a plan? We elicit a prior for both from an expert. The first question to the
+# expert leaves the prior underidentified: many priors give the same answer. We show how
+# to notice this, and how to choose a better question.
 #
-# The case study has three parts:
-#
-# 1. **Translate.** One call turns the PyMC model into a JAX model.
-# 2. **Validate.** The two models give the same samples.
-# 3. **Elicit.** Two simulated experts give their knowledge about the
-#    number of pumps. `elicito` learns a prior from each expert. PyMC then
-#    fits the model with each prior.
-#
-# **Main results**
-#
-# - The two models give the same distributions: the largest KS distance is
-#   0.014.
-# - The elicited Gamma priors give the quantiles of both experts.
-# - An expert who agrees with the data changes the posterior only a little.
-#   With an expert who expects too much risk, the data move the posterior
-#   into the tail of the prior.
-#
-# > **Note:** the adapter needs the optional dependency `pymc`. Install it
-# > with `pip install "elicito[pymc]"`.
+# - **Model:** the BART model of Lee & Wagenmakers (2013, chapter 16), in PyMC
+# - **Before you start:**
+#   [Getting started with parametric priors][getting-started-with-parametric-priors] and
+#   [Use a PyMC model][use-a-pymc-model]
+# - **Run time:** about three minutes
 
 # %% tags=["hide"]
 import os
@@ -48,13 +34,11 @@ if os.path.isdir("docs/case-studies"):
     os.chdir("docs/case-studies")
 
 # %%
-import sys
+import logging
 from typing import Any
 
-import jax
 import matplotlib.pyplot as plt
 import numpy as np
-import numpyro.distributions as dist
 import pymc as pm
 import pytensor.tensor as pt
 from scipy import stats
@@ -62,18 +46,13 @@ from scipy import stats
 import elicito as el
 from elicito.adapter import pymc as adapter_pymc
 
-KEY = jax.random.fold_in(jax.random.key(2013), 16)
-DRAWS = 10_000
-TOL = 0.05  # largest KS distance D that shows agreement
-
 # %% tags=["hide"]
-import logging
-
-# hide the INFO messages of pm.sample; the progress bar stays
+# hide the INFO messages of pm.sample; the import of pymc sets the level
 logging.getLogger("pymc").setLevel(logging.WARNING)
 
 # colours of the figures: one fixed colour for each entity
 BLUE, ORANGE, GREY = "#2a78d6", "#eb6834", "#8a8984"
+SEED_COLORS = ("#2a78d6", "#eb6834", "#3a9a5b")
 plt.rcParams.update(
     {
         "axes.spines.top": False,
@@ -88,579 +67,576 @@ plt.rcParams.update(
 )
 
 # %% [markdown]
-# ## Try it yourself
+# ## The balloon game
 #
-# The [elicito app](https://github.com/florence-bockting/elicito-app) turns this
-# case study into an interactive elicitation. Answer the two questions about the
-# pumps by placing chips, as yourself or as one of three training personas, and
-# see the prior that `elicito` learns from your answers, what it predicts, and
-# how to use it in PyMC or brms. The app in the page shows fits that were made in
-# advance with `elicito`; the desktop app also fits your own answers live.
+# In the Balloon Analogue Risk Task (BART), a participant pumps up a balloon on a
+# screen. Each pump adds money to a temporary account. The participant can stop at any
+# time and keep the money. If the balloon bursts first, the money of this trial is lost.
 #
-# <details>
-# <summary><b>Open the interactive demo</b> (loads about 12 MB)</summary>
-# <iframe src="https://florence-bockting.github.io/elicito-app/?case=bart&embed=1"
-#   title="elicito app: the BART case study" width="100%" height="820"
-#   loading="lazy" allow="fullscreen; clipboard-write"
-#   style="border: 1px solid #ddd; border-radius: 6px;"></iframe>
-# </details>
-#
-# [Open the app in a new tab](https://florence-bockting.github.io/elicito-app/?case=bart)
-# · [Run it on your computer](https://github.com/florence-bockting/elicito-app#run-it)
-
-# %% [markdown]
-# ## The balloon task
-#
-# In the Balloon Analogue Risk Task (BART), a participant pumps up a balloon
-# on a computer screen. Each pump adds money to a temporary account. The
-# participant can stop at any time and keep the money. If the balloon
-# bursts first, the money of this trial is lost.
-#
-# Each pump bursts the balloon with probability $p = 0.15$. The data are 90
-# trials of one participant, George, when he is sober.
-#
-# The figure shows the number of pumps in each trial. A trial ends when
-# George stops, or when the balloon bursts.
+# In this case study, we follow a fictive participant, George. These are his data from
+# 90 trials:
 
 # %% tags=["hide"]
-BURST = 0.15  # probability that one pump bursts the balloon
-
 pumps_obs, cash = np.loadtxt("data/GeorgeSober.txt", skiprows=1, usecols=(5, 6)).T
 pumps_obs = pumps_obs.astype(int)
 stopped = cash != 0  # a burst trial gives no cash
-
-# one row per decision: d is 1 if George stops, k is the number of the pump
-d_list: list[int] = []
-k_list: list[int] = []
-for n_pumps, stop in zip(pumps_obs, stopped.astype(int)):
-    d_list += [0] * n_pumps + [1] * stop
-    k_list += list(range(1, n_pumps + stop + 1))
-d, k = np.array(d_list), np.array(k_list)
 
 # %% tags=["remove_input"]
 values = np.arange(pumps_obs.max() + 1)
 n_stop = np.bincount(pumps_obs[stopped], minlength=values.size)
 n_burst = np.bincount(pumps_obs[~stopped], minlength=values.size)
 
-fig, ax = plt.subplots(figsize=(7, 3))
-ax.bar(values, n_stop, color=BLUE, edgecolor="white", linewidth=2, label="stopped")
+fig, ax = plt.subplots(figsize=(7, 2.8))
+ax.bar(values, n_stop, color=BLUE, edgecolor="white", label="George stopped")
 ax.bar(
     values,
     n_burst,
     bottom=n_stop,
     color=ORANGE,
     edgecolor="white",
-    linewidth=2,
-    label="burst",
+    label="the balloon burst",
 )
-ax.set(
-    xlabel="pumps in the trial",
-    ylabel="trials",
-    xticks=values,
-    title=f"George, sober: {len(pumps_obs)} trials, {len(d)} decisions",
-)
+ax.set(xlabel="pumps in the trial", ylabel="trials", xticks=values)
 ax.grid(axis="x", visible=False)
 ax.legend()
 plt.show()
 
 # %% [markdown]
-# George makes 2.4 pumps per trial on average, and never more than 7. The
-# balloon bursts in 21 of the 90 trials.
+# George makes 2.4 pumps per trial on average. The balloon bursts in 21 of the 90
+# trials.
 #
 # ## The model
 #
-# The model has two parameters:
+# The model explains each decision of George with two parameters:
 #
-# - $\gamma^+$ (`gammap`), the **risk propensity**. A large value means that
-#   George takes much risk.
-# - $\beta$ (`beta`), the **behavioural consistency**. A large value means
-#   that George keeps strictly to his plan.
+# - **Risk propensity** $\gamma^+$ (`gammap`): a large value means that George takes
+#   much risk. It sets his plan $\omega$, the number of pumps that he aims for:
+#   $\omega = -\gamma^+ / \log(1 - p)$.
+# - **Consistency** $\beta$ (`beta`): a large value means that George keeps strictly to
+#   his plan. With a value near 0, he stops at random.
 #
-# George believes that the best number of pumps is
+# In trial $j$, George stops at pump number $k$ with the probability
 #
-# $$\omega = -\frac{\gamma^+}{\log(1 - p)}.$$
+# $$\theta_{jk} = \operatorname{logit}^{-1}\bigl(\beta (k - \omega)\bigr).$$
 #
-# At pump number $k$, George stops with the probability
+# George believes that each pump bursts the balloon with the probability $p$. We use
+# $p = 0.15$, as in the book.
 #
-# $$\theta_k = \operatorname{logit}^{-1}\bigl(\beta (k - \omega)\bigr).$$
+# Both parameters are positive, so we learn a Gamma prior for each one:
 #
-# Before pump $\omega$ he probably pumps again. After pump $\omega$ he
-# probably stops. The decision $d_k$ is 1 if he stops:
+# <div style="text-align: center">
+# <img src="../../graphics/bart-plate.svg" alt="Plate figure of the BART model">
+# </div>
 #
-# $$d_k \sim \operatorname{Bernoulli}(\theta_k), \qquad
-# \gamma^+ \sim \operatorname{Uniform}(0, 10), \qquad
-# \beta \sim \operatorname{Uniform}(0, 10).$$
-#
-# The book prior, Uniform(0, 10), is the reference. The elicited priors are
-# Gamma priors, $\gamma^+ \sim \operatorname{Gamma}(a_{\gamma}, b_{\gamma})$
-# and $\beta \sim \operatorname{Gamma}(a_{\beta}, b_{\beta})$, with shape $a$
-# and rate $b$. A Gamma prior has positive values only, as both parameters
-# must have. It has no upper bound.
-#
-# The book model predicts only the decisions $d_k$ of the observed trials.
-# An expert cannot easily state knowledge about single decisions. We
-# therefore add an output that an expert can observe: **the number of
-# pumps in one trial**. A trial with $m$ pumps ends with a stop after pump
-# $m$, or with a burst at pump $m$:
-#
-# $$P(m) = A_{m+1}\,\theta_{m+1} + A_m (1 - \theta_m)\,p, \qquad
-# A_n = \prod_{i < n} (1 - \theta_i)(1 - p).$$
-#
-# The number of pumps mixes the plan of George with his consistency. A
-# second output measures the consistency alone: **the share of trials in
-# which George stops by himself within one pump of his plan**,
-#
-# $$\text{on plan} = \sum_{|m - \omega| < 1.5} A_{m+1}\,\theta_{m+1}.$$
-#
-# A consistent George (large $\beta$) stops near $\omega$ in many trials.
-# With $\beta$ near 0, he stops at random, and rarely near his plan.
-#
-# The PyMC model follows the rules of [Use a PyMC model][use-a-pymc-model]:
-# each input of a prior is a named `pm.Data` node.
-#
-# !!! warning
-#     The translated model computes in float32. There, $\theta_k$ can be
-#     exactly 1, and $\log(1 - \theta_k)$ is then $-\infty$. The model
-#     therefore clips $1 - \theta_k$ before the logarithm. See
-#     [Supported PyMC functions][supported-pymc-functions].
+# elicito learns the four orange hyperparameters: the shape $a$ and the rate $b$ of each
+# Gamma prior.
 
 # %%
-K = 20  # the largest number of pumps of the output
-n = np.arange(1, K + 2)  # pump number n comes after n - 1 pumps
-BEFORE = np.tril(np.ones((K + 1, K + 1)), -1)  # BEFORE[n, i] = 1 if i < n
-SHIFT = np.eye(K + 1, k=-1)  # moves entry m - 1 to entry m
-NEAR = 1.5  # |m - omega| < 1.5: within one pump of the plan
+BURST = 0.15  # the burst probability that George believes in
+MAX_PUMPS = 20  # the largest number of pumps in the output
+
+# pump number n comes after n - 1 pumps
+n = np.arange(1, MAX_PUMPS + 2)
+BEFORE = np.tril(np.ones((n.size, n.size)), -1)  # BEFORE[n, i] = 1 if i < n
+SHIFT = np.eye(n.size, k=-1)  # moves entry m - 1 to entry m
 
 
-# the names of the two inputs of each prior family
-INPUTS = {"uniform": ("lower", "upper"), "gamma": ("shape", "rate")}
-
-
-def add_prior(name: str, family: str) -> Any:
-    """Add a Uniform(0, 10) or a Gamma(1, 1) prior with pm.Data inputs"""
-    if family == "uniform":
-        lower = pm.Data(f"{name}_lower", 0.0)
-        upper = pm.Data(f"{name}_upper", 10.0)
-        return pm.Uniform(name, lower=lower, upper=upper)
+def gamma_prior(name: str) -> Any:
+    """Add a Gamma prior; elicito learns its two pm.Data inputs"""
     shape = pm.Data(f"{name}_shape", 1.0)
     rate = pm.Data(f"{name}_rate", 1.0)
     return pm.Gamma(name, alpha=shape, beta=rate)
 
 
-def bart_model(family: str) -> pm.Model:
-    """Build the BART model with priors of one family"""
+def bart_model(prior: str = "gamma", trials: int = 90) -> pm.Model:
+    """Build the model of the first trials, with Gamma or with book priors"""
+    # one entry per decision: number of the pump, and 1 if George stops
+    counts = list(zip(pumps_obs[:trials], stopped[:trials].astype(int)))
+    pump = np.concatenate([np.arange(1, m + s + 1) for m, s in counts])
+    stops = np.concatenate([[0] * m + [1] * s for m, s in counts])
+
     with pm.Model() as bart:
-        gammap = add_prior("gammap", family)
-        beta = add_prior("beta", family)
+        if prior == "gamma":
+            gammap, beta = gamma_prior("gammap"), gamma_prior("beta")
+        else:
+            gammap, beta = pm.Uniform("gammap", 0, 10), pm.Uniform("beta", 0, 10)
         omega = pm.Deterministic("omega", -gammap / np.log(1 - BURST))
+        pm.Bernoulli("d", p=pm.math.invlogit(beta * (pump - omega)), observed=stops)
 
-        # the decisions of the observed trials
-        theta_k = pm.math.invlogit(beta * (k - omega))
-        pm.Bernoulli("djk", p=theta_k, observed=d)
-
-        # the number of pumps in one trial
-        theta_n = pm.math.invlogit(beta * (n - omega))
-        log_go_on = pt.log(pt.clip(1 - theta_n, 1e-12, 1.0)) + np.log(1 - BURST)
-        alive = pt.exp((BEFORE * log_go_on[..., None, :]).sum(axis=-1))  # A_n
-        stop = alive * theta_n
-        burst = alive * (1 - theta_n) * BURST
+        # the possible ends of one trial
+        theta = pm.math.invlogit(beta * (n - omega))
+        log_go_on = pt.log(pt.clip(1 - theta, 1e-12, 1.0)) + np.log(1 - BURST)
+        alive = pt.exp((BEFORE * log_go_on[..., None, :]).sum(axis=-1))
+        stop = alive * theta
+        burst = alive * (1 - theta) * BURST
         total = stop + (SHIFT * burst[..., None, :]).sum(axis=-1)
+
         p_pumps = total / total.sum(axis=-1, keepdims=True)
         p_pumps = pm.Deterministic("p_pumps", p_pumps)
         pm.Deterministic("pumps", pm.Categorical.dist(p=p_pumps))
-
-        # a stop at decision n comes after n - 1 pumps
-        near_plan = pt.abs(n - 1 - omega) < NEAR
-        on_plan = (stop * near_plan).sum(axis=-1) / total.sum(axis=-1)
-        pm.Deterministic("on_plan", on_plan)
+        from_plan = (stop * pt.abs(n - 1 - omega)).sum(axis=-1)
+        from_plan /= pt.clip(stop.sum(axis=-1), 1e-12, 1.0)
+        pm.Deterministic("distance", from_plan)
+        pm.Deterministic("burst", burst[..., :-1].sum(axis=-1) / total.sum(axis=-1))
     return bart
 
 
-model = bart_model("gamma")  # elicito learns its Gamma priors
-book_model = bart_model("uniform")  # the book prior, the reference
+model = bart_model()
 
 # %% [markdown]
-# ## From PyMC to JAX
+# ## The expert
 #
-# `adapter_pymc.parameters` lists the priors that `elicito` reads.
-# `adapter_pymc.model` returns the translated model. It returns each
-# observed variable and each `pm.Deterministic` by name: here `djk`,
-# `omega`, `pumps` and `on_plan`.
+# Our expert knows the game, has watched many players, and can therefore express
+# expectations about participants (such as George).
+#
+# ## First try: one question
+#
+# We start by asking the expert about the number of pumps:
+#
+# > "In one trial, what do you think, how many times does George pump?"
+#
+# The expert gives five quantiles. For the 10 % quantile, we ask for a value that is too
+# high with a probability of only 10 %. To see how an expert can give such answers in
+# practice, see for example the elicitation tools of
+# [SHELF](https://shelf.sites.sheffield.ac.uk/software).
+#
+# | question | 10, 25, 50, 75 and 90 % quantile |
+# | :-- | :-- |
+# | `pumps` | 0, 1, 2, 4, 5 |
+#
+# The expert explains: "He is careful. Sometimes he takes the money at once."
+#
+# We learn the prior three times, each time with another seed:
 
 # %%
-generative_model = adapter_pymc.model(model)()
+PROBS = (0.1, 0.25, 0.5, 0.75, 0.9)
+answers: dict[str, list[float]] = {"pumps": [0, 1, 2, 4, 5]}
 
-# %% [markdown]
-# ## Do the two models agree?
-#
-# Both models get the same priors. The JAX model and `pm.draw` each
-# draw 10 000 samples. If the translation is correct, the two samples come
-# from the same distribution.
-#
-# The Kolmogorov-Smirnov (KS) distance $D$ measures the largest difference
-# between the two cumulative distributions. With 10 000 draws, a value
-# below 0.05 shows agreement. For `djk`, the table shows the largest $D$ of
-# the 284 decisions.
+
+def learn_prior(answers: dict[str, list[float]]) -> Any:
+    """Learn the prior from the quantiles of the expert, with three seeds"""
+    targets = [el.quantiles(name, probs=PROBS) for name in answers]
+    eliobj = el.Elicit(model, targets, seeds=(1, 2, 3), epochs=400, verbose=False)
+    return eliobj.fit(answers)
+
+
+fit_one = learn_prior(answers)
 
 
 # %% tags=["hide"]
-def sample_priors(pymc_model: Any, draws: int, key: Any) -> dict[str, Any]:
-    """Sample the priors of a PyMC model with NumPyro, by parameter name"""
-    parameters = adapter_pymc.parameters(pymc_model)
-    keys = jax.random.split(key, len(parameters))
-    samples = {}
-    for (name, parameter), param_key in zip(parameters.items(), keys):
-        args = {
-            arg: float(pymc_model[hyper["name"]].get_value())
-            for arg, hyper in parameter["hyperparams"].items()
-        }
-        samples[name] = parameter["family"](**args).sample(param_key, (draws,))
-    return samples
+def simulate(fit: Any, name: str, replication: Any = "best") -> Any:
+    """Simulate one model output with a learned prior"""
+    adapter_pymc.set_hyperparameters(model, fit, replication)
+    return pm.draw(model[name], draws=10_000, random_seed=1)
 
 
-OUTPUTS = ("omega", "pumps", "on_plan", "djk")
-key_priors, key_model = jax.random.split(KEY)
-prior_samples = sample_priors(model, DRAWS, key_priors)
-# the translated model computes one draw; jax.vmap runs it for every draw
-forward = jax.jit(jax.vmap(lambda p, k: generative_model(**p, key=k)))
-model_keys = jax.random.split(key_model, DRAWS)
-jax_out = forward(prior_samples, model_keys)
-pm_out = pm.draw([model[name] for name in OUTPUTS], draws=DRAWS, random_seed=1)
+def print_answers(fit: Any, answers: dict[str, list[float]]) -> None:
+    """Print the answers of the expert, and the quantiles of each learned prior"""
+    print(f"{'':<10}{'':<9}" + "".join(f"{f'{p:.0%}':>7}" for p in PROBS))
+    for name, answer in answers.items():
+        rows = {"expert": np.array(answer)}
+        for i in range(3):
+            rows[f"seed {i + 1}"] = np.quantile(simulate(fit, name, i), PROBS)
+        for j, (label, row) in enumerate(rows.items()):
+            print(
+                f"{name if j == 0 else '':<10}{label:<9}"
+                + "".join(f"{value:>7.2f}" for value in row)
+            )
 
-# float32 and float64 differ in the last digits: round both, in float64
-samples = {
-    name: {
-        "JAX": np.asarray(jax_out[name], dtype=float).reshape(DRAWS, -1).round(6),
-        "PyMC": np.asarray(pm_values, dtype=float).reshape(DRAWS, -1).round(6),
-    }
-    for name, pm_values in zip(OUTPUTS, pm_out)
-}
-distance = {
-    name: max(
-        stats.ks_2samp(pair["JAX"][:, j], pair["PyMC"][:, j], method="asymp").statistic
-        for j in range(pair["PyMC"].shape[1])
+
+def plot_priors(*fits: Any, titles: tuple[str, ...]) -> None:
+    """Draw the learned prior of the consistency, one line for each seed"""
+    grid = np.linspace(0.005, 6, 600)
+    fig, axs = plt.subplots(
+        1, len(fits), figsize=(4.4 * len(fits), 2.8), sharey=True, squeeze=False
     )
-    for name, pair in samples.items()
-}
+    for ax, fit, title in zip(axs[0], fits, titles):
+        for i, color in enumerate(SEED_COLORS):
+            values = fit.hyperparameters(i)
+            shape, rate = values["beta_shape"], values["beta_rate"]
+            ax.plot(
+                grid,
+                stats.gamma(shape, scale=1 / rate).pdf(grid),
+                color=color,
+                lw=2,
+                label=f"seed {i + 1}, mean {shape / rate:.2f}",
+            )
+        ax.set(xlabel=r"consistency $\beta$", title=title, ylim=(0, 1.8))
+        ax.legend()
+    axs[0, 0].set_ylabel("prior density")
+    fig.tight_layout()
+    plt.show()
 
-print(f"{'output':<8}{'JAX mean, sd':>22}{'PyMC mean, sd':>18}{'D':>8}")
-for name, pair in samples.items():
-    jax_stats, pm_stats = (
-        f"{values.mean():.2f}, {values.std():.2f}" for values in pair.values()
-    )
-    print(f"{name:<8}{jax_stats:>22}{pm_stats:>18}{distance[name]:>8.3f}")
-assert max(distance.values()) < TOL
+
+# %% [markdown]
+# Do the learned priors match the answers of the expert?
 
 # %% tags=["remove_input"]
-fig, (ax_omega, ax_pumps) = plt.subplots(1, 2, figsize=(9, 3))
+print_answers(fit_one, answers)
 
-bins = np.linspace(0, 65, 40)
-for (label, values), color in zip(samples["omega"].items(), (BLUE, ORANGE)):
-    ax_omega.hist(
-        values[:, 0],
-        bins,
-        density=True,
-        histtype="step",
-        lw=2,
-        color=color,
-        label=label,
+# %% [markdown]
+# Yes: all three seeds match the expert exactly. However, this answer gives no
+# information about the consistency $\beta$. Therefore, the prior of $\beta$ is highly
+# underidentified:
+
+# %% tags=["remove_input"]
+plot_priors(fit_one, titles=("one question",))
+
+# %% [markdown]
+# Each seed learns a different prior. The mean of $\beta$ is between 0.70 and 2.41. The
+# priors of seeds 1 and 2 have a peak at 0, which means that George often stops at
+# random. The prior of seed 3 has no such peak.
+#
+# The reason is that two different players can make the same number of pumps. One plans
+# many pumps, but often stops too early. The other plans fewer pumps, and keeps to the
+# plan. We need another question to tell them apart.
+#
+# ## How to find a better question
+#
+# We need a question whose answer changes with the consistency $\beta$, but hardly with
+# the plan $\omega$. We can test this before we ask the expert: we compute the answer
+# for many values of $\beta$ and $\omega$.
+#
+# We compare three candidates:
+#
+# - **on plan:** the share of trials in which George stops within 1.5 pumps of his plan
+# - **too early:** the share of trials in which George stops more than two pumps before
+#   his plan
+# - **distance:** the average distance between his last pump and his plan, in pumps
+#
+# For "too early" and "distance", we count only the trials in which George takes the
+# money before the balloon bursts.
+
+
+# %% tags=["hide"]
+def candidates(omega: float, beta: float) -> tuple[float, float, float]:
+    """Compute the three candidate answers for one pair of parameters"""
+    theta = 1 / (1 + np.exp(-beta * (n - omega)))
+    alive = np.concatenate([[1.0], np.cumprod((1 - theta) * (1 - BURST))[:-1]])
+    stop = alive * theta
+    distance = np.abs(n - 1 - omega)
+    return (
+        stop[distance < 1.5].sum(),  # noqa: PLR2004
+        stop[n - 1 < omega - 2].sum() / stop.sum(),
+        (stop * distance).sum() / stop.sum(),
     )
-ax_omega.set(
-    xlabel=r"best number of pumps $\omega$",
-    ylabel="density",
-    title=f"$\\omega$, D = {distance['omega']:.3f}",
-)
 
-values_m = np.arange(K + 1)
-for offset, ((label, values), color) in zip(
-    (-0.2, 0.2), zip(samples["pumps"].items(), (BLUE, ORANGE))
-):
-    share = np.bincount(values[:, 0].astype(int), minlength=K + 1) / DRAWS
-    ax_pumps.bar(values_m + offset, share, width=0.4, color=color, label=label)
-ax_pumps.set(
-    xlabel="pumps in one trial",
-    ylabel="share of the draws",
-    title=f"pumps, D = {distance['pumps']:.3f}",
-)
-ax_pumps.grid(axis="x", visible=False)
-ax_pumps.legend()
+
+# %% tags=["remove_input"]
+betas = np.linspace(0.3, 5, 80)
+plans = np.linspace(2.5, 5, 51)
+curves = np.array([[candidates(w, b) for w in plans] for b in betas])
+
+fig, axs = plt.subplots(1, 3, figsize=(10, 2.8))
+for j, (ax, title) in enumerate(zip(axs, ("on plan", "too early", "distance"))):
+    low, high = curves[..., j].min(axis=1), curves[..., j].max(axis=1)
+    ax.fill_between(betas, low, high, color=BLUE, alpha=0.4, lw=0)
+    ax.set(title=title, xlabel=r"consistency $\beta$", ylim=(0, None))
+axs[0].set_ylabel("answer (share)")
+axs[2].set_ylabel("answer (pumps)")
 fig.tight_layout()
 plt.show()
 
 # %% [markdown]
-# The distributions of the two models overlap. The check uses the Gamma
-# model with its start values, Gamma(1, 1) for both parameters. $\omega$ is
-# $\gamma^+$ times a constant, so it has the shape of the Gamma(1, 1)
-# prior: an exponential distribution.
+# Each band shows the answers for all plans from 2.5 to 5 pumps. A good question has a
+# steep and narrow band. Steep means that the answer changes with $\beta$. Narrow means
+# that the plan hardly changes the answer.
 #
-# ## Two simulated experts
+# "On plan" and "too early" have wide bands. "Distance" has the narrowest band for a
+# $\beta$ above 1, so we choose this question. Its band becomes flat for a $\beta$ above
+# 3. There, the answer gives little information about $\beta$.
 #
-# A simulated expert answers with the quantiles that a chosen prior gives.
-# A real expert gives these quantiles directly.
+# ## Second try: three questions
 #
-# | Expert | $\gamma^+$ | $\beta$ | Description |
-# | :-- | :-- | :-- | :-- |
-# | A | Gamma(14.5, 26.4) | Gamma(12, 12) | agrees with the data |
-# | B | Gamma(27, 18) | Gamma(12, 12) | expects more risk |
+# We keep the first question, and ask the expert two more. The first one is about the
+# plan (`omega`):
 #
-# Expert A expects $\gamma^+$ near 0.55 (sd 0.14), expert B near 1.5 (sd
-# 0.29). Both expect $\beta$ near 1 (sd 0.29).
+# > "What do you think, how many pumps does George plan to make?"
 #
-# Each expert gives quantiles of three quantities:
+# The second one is about the distance to the plan (`distance`):
 #
-# - **number of pumps:** "In one trial, how many times does George pump?"
-# - **$\omega$:** "How many pumps does George plan to make?"
-# - **on plan:** "In how many of 100 trials does George stop by himself
-#   within one pump of his plan?" The expert answers with a share: 30 of
-#   100 trials is 0.3.
+# > "Look only at the trials in which George takes the money before the balloon bursts.
+# > What do you think, how far is he from his plan, on average, in pumps?"
 #
-# The expert answers each question with the 10 %, 25 %, 50 %, 75 % and
-# 90 % quantiles. For the 10 % quantile, the question is: "Give a value
-# that is too low with a probability of 10 %."
+# Again, the expert gives five quantiles for each question:
 #
-# The number of pumps alone is not sufficient. Many pairs of $\gamma^+$
-# and $\beta$ give the same number of pumps. A fit with the pumps question
-# alone shows it: for expert B, three replications match the quantiles of
-# the pumps, but they learn a mean of $\beta$ of 0.56, 1.42 and 31.3.
-# $\omega$ is a model quantity, not an observation. A real expert can still
-# answer the question "How many pumps does George plan to make?".
+# | question | 10, 25, 50, 75 and 90 % quantile |
+# | :-- | :-- |
+# | `omega` | 2.5, 3.0, 3.6, 4.3, 5.0 |
+# | `distance` | 1.0, 1.2, 1.5, 1.8, 2.2 |
 #
-# $\omega$ depends on $\gamma^+$ only. The question about $\omega$ fixes
-# the risk propensity; the question "on plan" gives the information about
-# the consistency $\beta$.
+# The expert explains:
 #
-# A negative risk propensity or consistency has no meaning. The Gamma
-# priors put this known fact into the prior: they have positive values
-# only. `elicito` reads the priors from the PyMC model, so no prior needs
-# to be changed.
+# - **`omega`:** "Each pump adds little money. Three or four are worth the risk."
+# - **`distance`:** "He gets nervous, so he often misses his plan by one or two pumps."
+#
+# We learn the prior again, now from all three answers:
 
 # %%
-# dist.Gamma(shape, rate)
-EXPERTS = {
-    "Expert A": {"gammap": dist.Gamma(14.5, 26.4), "beta": dist.Gamma(12.0, 12.0)},
-    "Expert B": {"gammap": dist.Gamma(27.0, 18.0), "beta": dist.Gamma(12.0, 12.0)},
+answers |= {
+    "omega": [2.5, 3.0, 3.6, 4.3, 5.0],
+    "distance": [1.0, 1.2, 1.5, 1.8, 2.2],
+}
+fit_three = learn_prior(answers)
+
+# %% tags=["remove_input"]
+plot_priors(fit_one, fit_three, titles=("one question", "three questions"))
+
+# %% [markdown]
+# Now the three seeds learn similar priors. The mean of $\beta$ is between 0.95 and
+# 1.03, and no prior has a peak at 0. The spread still differs: seed 1 learns a narrower
+# prior than the others.
+#
+# ## Show the expert what the prior predicts
+#
+# Before we use the prior, we show the expert what it predicts. We start with the three
+# questions that the expert answered:
+
+# %% tags=["remove_input"]
+print_answers(fit_three, answers)
+
+# %% [markdown]
+# The learned priors match the answers for `omega` and `distance` well, but not all
+# answers for `pumps`. For the two upper quantiles, the expert said 4 and 5, but all
+# three seeds give 3 and 4. In this model, the three answers contradict each other.
+#
+# We tell the expert: "If George plans as you say, he makes more than four pumps in at
+# most 10 % of the trials." The expert agrees, and changes the two upper quantiles for
+# `pumps` to 3 and 4. We learn the prior again:
+
+# %%
+answers["pumps"] = [0, 1, 2, 3, 4]
+fit = learn_prior(answers)
+
+# %% tags=["remove_input"]
+print_answers(fit, answers)
+
+# %% [markdown]
+# Now the priors also match the answers for `pumps`. Next, we show the expert a quantity
+# that we did not ask about: the share of trials in which the balloon bursts.
+
+# %%
+adapter_pymc.set_hyperparameters(model, fit, "best")
+burst = pm.draw(model["burst"], draws=10_000, random_seed=1)
+
+for prob, value in zip(PROBS, np.quantile(burst, PROBS)):
+    print(f"{prob:.0%} quantile: {value:.2f}")
+
+# %% [markdown]
+# The prior predicts that the balloon bursts in about 30 % of the trials. The expert
+# finds this plausible, so we keep the prior. Otherwise, we would ask the expert which
+# answer to change.
+#
+# ## Does the prior matter?
+#
+# We compare the elicited prior with the prior of the book, which is Uniform(0, 10) for
+# both parameters. We fit the model with each prior in PyMC, first to the first 30
+# trials and then to all 90 trials:
+
+# %%
+posteriors = {}
+for prior in ("book", "elicited"):
+    for trials in (30, 90):
+        bart = bart_model("gamma" if prior == "elicited" else "uniform", trials)
+        if prior == "elicited":
+            adapter_pymc.set_hyperparameters(bart, fit, "best")
+        with bart:
+            posteriors[prior, trials] = pm.sample(
+                chains=4,
+                cores=1,
+                random_seed=1,
+                progressbar=False,
+            )
+
+# %% tags=["hide"]
+for idata in posteriors.values():
+    summary = pm.stats.summary(idata, var_names=["gammap", "beta"], round_to="none")
+    assert (summary["r_hat"].astype(float) < 1.02).all()  # noqa: PLR2004
+    assert int(idata.sample_stats["diverging"].sum()) == 0
+
+# %% tags=["remove_input"]
+print(f"{'':<11}{'':<10}{'mean and 90 % interval':^40}")
+print(f"{'data':<11}{'prior':<10}{'risk propensity':>20}{'consistency':>20}")
+for trials in (30, 90):
+    for prior in ("book", "elicited"):
+        cells = []
+        for name in ("gammap", "beta"):
+            draws = posteriors[prior, trials].posterior[name].values
+            low, high = np.quantile(draws, [0.05, 0.95])
+            cells.append(f"{draws.mean():.2f} [{low:.2f}, {high:.2f}]")
+        print(f"{f'{trials} trials':<11}{prior:<10}{cells[0]:>20}{cells[1]:>20}")
+
+# %% tags=["remove_input"]
+elicited = fit.hyperparameters()
+grid = np.linspace(0.005, 10, 1000)
+DENSITY = {
+    "book": np.full_like(grid, 0.1),
+    "elicited": stats.gamma(
+        elicited["beta_shape"], scale=1 / elicited["beta_rate"]
+    ).pdf(grid),
 }
 
-PROBS = (0.1, 0.25, 0.5, 0.75, 0.9)
-targets = [
-    el.quantiles("pumps", probs=PROBS),
-    el.quantiles("omega", probs=PROBS),
-    el.quantiles("on_plan", probs=PROBS),
-]
-
-# %%
-fits = {}
-for expert, ground_truth in EXPERTS.items():
-    eliobj = el.Elicit(model, targets, seeds=(1, 2, 3), epochs=1200, verbose=False)
-    fits[expert] = eliobj.fit(
-        el.expert.simulator(ground_truth=ground_truth, num_samples=10_000)
-    )
-
-# %% [markdown]
-# ## Did the elicitation succeed?
-#
-# The loss must go down and level off. The elicited quantiles must be near
-# the quantiles of the expert: this is the check of the elicitation.
-#
-# Different priors can give the same quantiles. The learned prior can
-# therefore differ from the prior of the simulated expert, and the
-# elicitation is still correct.
-#
-# The learned priors of $\gamma^+$ match the experts: mean 0.55 and sd
-# 0.15 for expert A, mean 1.51 and sd 0.29 for expert B. The learned prior
-# of $\beta$ is narrower than the Gamma(12, 12) of the simulated experts:
-# sd 0.19 and 0.17, against 0.29. A consistent George stops near his plan
-# in about the same share of trials for any large $\beta$. The answers
-# therefore say little about large values of $\beta$.
-#
-# `elicito` runs three replications, one for each seed. For both experts,
-# all three replications agree with the expert. We use the replication with
-# the lowest loss.
-
-# %% tags=["remove_input"]
-for expert, fit in fits.items():
-    fig, _ = fit.plot.loss(figsize=(7, 2.6))
-    fig.suptitle(expert)
-    plt.show()
-    fig, _ = fit.plot.elicits(cols=2, figsize=(7, 2.6))
-    fig.suptitle(expert)
-    plt.show()
-
-# %% [markdown]
-# The table lists the inputs of each prior: the bounds of the Uniform book
-# prior, the shape and the rate of each elicited Gamma prior.
-
-# %%
-PARAMETERS = ("gammap", "beta")
-
-
-def gamma_inputs(fit: Any) -> dict[str, tuple[float, float]]:
-    """Return the shape and the rate of each Gamma prior, best replication"""
-    values = fit.hyperparameters()
-    return {
-        name: (values[f"{name}_shape"], values[f"{name}_rate"]) for name in PARAMETERS
-    }
-
-
-# each prior: its family, and the two inputs of each parameter
-PRIORS = {"Book": ("uniform", {name: (0.0, 10.0) for name in PARAMETERS})}
-PRIORS |= {expert: ("gamma", gamma_inputs(fit)) for expert, fit in fits.items()}
-
-print(f"{'prior':<10}{'family':<9}{'gammap':>14}{'beta':>14}")
-for label, (family, prior) in PRIORS.items():
-    print(
-        f"{label:<10}{family:<9}"
-        + "".join(f"{f'{a:.2f}, {b:.2f}':>14}" for a, b in prior.values())
-    )
-
-# %% [markdown]
-# ## From prior to posterior
-#
-# We now give each elicited prior back to the PyMC model with
-# `pm.set_data`. PyMC then fits the model to George's data. The book prior,
-# Uniform(0, 10), is the reference: it uses the same model with Uniform
-# priors.
-
-# %%
-MODELS = {"uniform": book_model, "gamma": model}
-
-posteriors = {}
-for label, (family, prior) in PRIORS.items():
-    with MODELS[family]:
-        pm.set_data(
-            {
-                f"{name}_{side}": value
-                for name, pair in prior.items()
-                for side, value in zip(INPUTS[family], pair)
-            }
-        )
-        # JAX runs threads; forkserver starts the chains without os.fork().
-        # Windows has no forkserver, and spawn does not fork either.
-        idata = pm.sample(
-            1000,
-            tune=1000,
-            chains=4,
-            random_seed=1,
-            progressbar=False,
-            mp_ctx="spawn" if sys.platform == "win32" else "forkserver",
-        )
-    posteriors[label] = idata.posterior
-
-print(f"{'prior':<10}{'parameter':<10}{'mean':>6}{'90 % interval':>16}")
-for label, posterior in posteriors.items():
-    for name in PARAMETERS:
-        values = posterior[name].values.ravel()
-        low, high = np.quantile(values, [0.05, 0.95])
-        print(
-            f"{label:<10}{name:<10}{values.mean():>6.2f}{f'{low:.2f}, {high:.2f}':>16}"
-        )
-
-# %% tags=["remove_input"]
-X_RANGE = {"gammap": (0.0, 2.5), "beta": (0.0, 2.0)}
-SYMBOL = {"gammap": r"$\gamma^+$", "beta": r"$\beta$"}
-
-fig, axs = plt.subplots(len(PARAMETERS), len(PRIORS), figsize=(9, 4.5), sharex="row")
-for row, name in enumerate(PARAMETERS):
-    grid = np.linspace(*X_RANGE[name], 1000)
-    for col, (label, (family, prior)) in enumerate(PRIORS.items()):
-        ax = axs[row, col]
-        a, b = prior[name]
-        if family == "uniform":
-            prior_density = stats.uniform(a, b - a).pdf(grid)
-        else:
-            prior_density = stats.gamma(a, scale=1 / b).pdf(grid)
-        ax.fill_between(grid, prior_density, color=GREY, alpha=0.3, lw=0)
-        ax.plot(grid, prior_density, color=GREY, lw=1.5, label="prior")
+fig, axs = plt.subplots(2, 2, figsize=(9, 4.6), sharex=True, sharey="row")
+for row, trials in enumerate((30, 90)):
+    for ax, (prior, density) in zip(axs[row], DENSITY.items()):
+        ax.fill_between(grid, density, color=GREY, alpha=0.3, lw=0)
+        ax.plot(grid, density, color=GREY, lw=1.5, label="prior")
         ax.hist(
-            posteriors[label][name].values.ravel(),
-            bins=np.linspace(*X_RANGE[name], 80),
+            posteriors[prior, trials].posterior["beta"].values.ravel(),
+            bins=np.linspace(0, 10, 101),
             density=True,
             histtype="stepfilled",
             color=BLUE,
             alpha=0.6,
             label="posterior",
         )
-        ax.set(xlim=X_RANGE[name])
-        if row == 0:
-            ax.set_title(label)
-        if col == 0:
-            ax.set_ylabel(f"density of {SYMBOL[name]}")
-axs[0, 0].legend()
+        ax.set_title(f"{prior} prior, {trials} trials")
+    axs[row, 0].set_ylabel("density")
+for ax in axs[1]:
+    ax.set_xlabel(r"consistency $\beta$")
+axs[0, 1].legend()
 fig.tight_layout()
 plt.show()
 
 # %% [markdown]
-# - **Book prior and expert A.** The posteriors are almost the same: mean
-#   0.70 and 0.67 for $\gamma^+$, 0.74 and 0.81 for $\beta$. The data have
-#   284 decisions, so they dominate a prior that agrees with them.
-# - **Expert B.** Expert B expects $\gamma^+$ near 1.5. The posterior mean
-#   is 0.70 (90 % interval 0.63 to 0.76), as with the book prior. The
-#   posterior lies in the left tail of the prior: the expert and the data
-#   disagree. A Gamma prior has no upper bound, so the data can move the
-#   posterior far from the prior.
+# - **30 trials:** the prior makes a small difference. The 90 % interval of $\beta$ goes
+#   from 0.70 to 1.59 with the book prior, and from 0.72 to 1.48 with the elicited
+#   prior.
+# - **90 trials:** the prior hardly matters. The interval goes from 0.56 to 0.94 with
+#   the book prior, and from 0.59 to 0.95 with the elicited prior.
+#
+# The data have a larger effect than the prior: with either prior, the mean of $\beta$
+# is about 1.1 after 30 trials, and about 0.75 after 90 trials.
 #
 # ## Does the model fit the data?
 #
-# A posterior predictive check simulates new data from the fitted model.
-# For each posterior draw, we simulate 90 trials and count the trials with
-# each number of pumps. The figure repeats the first figure: the dots are
-# George's trials, the bars and lines the median and the 90 % interval of
-# the simulated trials.
+# We simulate 90 new trials from each posterior draw, and compare them with the trials
+# of George:
 
 # %% tags=["remove_input"]
 rng = np.random.default_rng(1)
-n_trials = len(pumps_obs)
-shown = np.arange(11)  # George never makes more than 7 pumps
-observed = np.bincount(pumps_obs, minlength=K + 1)[shown]
+shown = np.arange(9)
+p_draws = posteriors["elicited", 90].posterior["p_pumps"].values
+counts = rng.multinomial(90, p_draws.reshape(-1, n.size))[:, shown]
+low, mid, high = np.quantile(counts, [0.05, 0.5, 0.95], axis=0)
+observed = np.bincount(pumps_obs, minlength=n.size)[shown]
 
-fig, axs = plt.subplots(1, len(PRIORS), figsize=(9, 2.8), sharey=True)
-for ax, (label, posterior) in zip(axs, posteriors.items()):
-    p_draws = posterior["p_pumps"].values.reshape(-1, K + 1)
-    counts = rng.multinomial(n_trials, p_draws)[:, shown]
-    low, mid, high = np.quantile(counts, [0.05, 0.5, 0.95], axis=0)
-    ax.bar(shown, mid, color=BLUE, alpha=0.4, width=0.6, label="predicted")
-    ax.vlines(shown, low, high, color=BLUE, lw=2)
-    ax.plot(shown, observed, "o", color=ORANGE, ms=5, label="George")
-    ax.set(title=label, xlabel="pumps in the trial", xticks=shown[::2])
-    ax.grid(axis="x", visible=False)
-axs[0].set_ylabel(f"trials of {n_trials}")
-axs[0].legend()
-fig.tight_layout()
+fig, ax = plt.subplots(figsize=(7, 2.8))
+ax.bar(shown, mid, color=BLUE, alpha=0.4, width=0.6, label="model, median")
+ax.vlines(shown, low, high, color=BLUE, lw=2, label="model, 90 % interval")
+ax.plot(shown, observed, "o", color=ORANGE, label="George")
+ax.set(xlabel="pumps in the trial", ylabel="trials", xticks=shown)
+ax.grid(axis="x", visible=False)
+ax.legend()
 plt.show()
 
+print("pumps   George   model, median and 90 % interval")
+for m in (0, 1):
+    print(f"{m:>5}{observed[m]:>9}{mid[m]:>9.0f} [{low[m]:.0f}, {high[m]:.0f}]")
+
 # %% [markdown]
-# All three priors show the same misfit. George never stops before the
-# first pump, but the model predicts a median of 6 or 7 such trials. And
-# George stops after one pump in 33 trials, more than the 90 % interval
-# allows.
+# Not completely. The model predicts about 7 trials without any pump, but George always
+# pumps at least once. He also makes exactly one pump in 33 trials, which is above the
+# 90 % interval of 17 to 31. With 90 trials, the prior hardly matters, so another prior
+# would not remove this misfit.
 #
-# Expert B does not add a misfit. The data moved its posterior to the
-# posterior of the book prior, so the predictions are almost the same.
+# ## The learned prior
 #
-# ## Takeaways
+# These are the priors that we elicited from the expert, with the shape $a$ and the rate
+# $b$ of each Gamma distribution. They come from the seed with the lowest loss:
+
+# %% tags=["remove_input"]
+for name, label in (("gammap", "risk propensity"), ("beta", "consistency")):
+    shape, rate = elicited[f"{name}_shape"], elicited[f"{name}_rate"]
+    print(f"{label:<17}{name:<7}~ Gamma(a = {shape:.2f}, b = {rate:.2f})", end="")
+    print(f"   mean {shape / rate:.2f}, sd {np.sqrt(shape) / rate:.2f}")
+
+# %% [markdown]
+# ## What we learned
 #
-# - **Translation.** One call translates the PyMC model. The largest KS
-#   distance of the four outputs is 0.014.
-# - **Elicitation.** Check the elicited quantiles against the quantiles of
-#   the expert. Different priors can give the same quantiles.
-# - **Posterior predictive check.** No prior repairs a misfit of the
-#   model: George's trials with 0 and 1 pumps.
-# - **Gamma priors.** A Gamma prior has no upper bound. With a wrong
-#   expert, the data move the posterior into the tail of the prior. Compare
-#   the posterior with the prior: a posterior in the tail shows that the
-#   expert and the data disagree.
-# - **Known facts.** Put what is known for sure into the prior family, for
-#   example a positive $\gamma^+$ and $\beta$. The questions to the expert
-#   may not rule out impossible values.
+# - **Compare several seeds.** With one question, all seeds matched the expert, but they
+#   learned different priors.
+# - **Test a question before you ask it.** Compute its answer for many parameter values.
+#   Choose a question whose answer changes with the underidentified parameter.
+# - **Show the expert what the prior predicts.** Here, this revealed a contradiction
+#   between the answers, and the expert corrected it.
+#
+# ## Limits
+#
+# - Seeds that agree are a good sign, but they do not prove that the prior is
+#   identified.
+# - The model uses $p = 0.15$ for all trials. In the data file, the burst probability is
+#   10, 15 or 20 %, with 30 trials each.
 #
 # ## Appendix
 #
-# The PyMC3 model comes from the notebook
-# [TheBARTModelofRiskTaking.ipynb](https://github.com/pymc-devs/pymc-resources/blob/main/BCM/CaseStudies/TheBARTModelofRiskTaking.ipynb)
-# of pymc-resources (MIT licence). See the [case studies](index.md) for the
-# credit.
+# ### The outputs of the model
+#
+# The formulas are the same for each trial, so we omit the index $j$. George reaches
+# pump $k$ with the probability
+#
+# $$A_k = \prod_{i < k} (1 - \theta_i)(1 - p).$$
+#
+# A trial with $m$ pumps ends in one of two ways:
+#
+# - George takes the money after $m$ pumps, with the probability
+#   $S_m = A_{m+1}\,\theta_{m+1}$.
+# - The balloon bursts at pump $m$, with the probability $B_m = A_m (1 - \theta_m)\,p$.
+#
+# From this, we compute the outputs:
+#
+# $$P(\text{pumps} = m) = S_m + B_m, \qquad
+# \text{distance} = \frac{\sum_m S_m\,|m - \omega|}{\sum_m S_m}, \qquad
+# \text{burst} = \sum_m B_m.$$
+#
+# ### Check of the translation
+#
+# `elicito` translates the PyMC model into JAX. We draw 10 000 samples from each
+# version, with Gamma(1, 1) priors. The table compares the means. It also shows the
+# largest difference $D$ between the two cumulative distributions (Kolmogorov-Smirnov
+# distance):
 
-# %%
+# %% tags=["remove_input"]
+import jax
+import numpyro.distributions as dist
+
+DRAWS = 10_000
+OUTPUTS = ("omega", "pumps", "distance", "burst")
+check_model = bart_model()
+translated = adapter_pymc.model(check_model)()
+
+keys = jax.random.split(jax.random.key(16), 3)
+prior_draws = {
+    name: dist.Gamma(1.0, 1.0).sample(key, (DRAWS,))
+    for name, key in zip(("gammap", "beta"), keys)
+}
+jax_out = jax.vmap(lambda draw, key: translated(**draw, key=key))(
+    prior_draws, jax.random.split(keys[2], DRAWS)
+)
+pm_out = pm.draw([check_model[name] for name in OUTPUTS], draws=DRAWS, random_seed=1)
+
+print(f"{'output':<10}{'JAX mean':>10}{'PyMC mean':>11}{'D':>8}")
+for name, pm_values in zip(OUTPUTS, pm_out):
+    # float32 and float64 differ in the last digits: round both
+    pair = [np.asarray(x, dtype=float).round(5) for x in (jax_out[name], pm_values)]
+    distance = stats.ks_2samp(*pair, method="asymp").statistic
+    print(f"{name:<10}{pair[0].mean():>10.3f}{pair[1].mean():>11.3f}{distance:>8.3f}")
+    assert distance < 0.03  # noqa: PLR2004
+
+# %% [markdown]
+# ### Try it yourself
+#
+# The [elicito app](https://florence-bockting.github.io/elicito-app/?case=bart) turns
+# this model into an interactive elicitation, with other questions than on this page.
+#
+# ### Source and versions
+#
+# The PyMC model comes from the notebook
+# [TheBARTModelofRiskTaking.ipynb](https://github.com/pymc-devs/pymc-resources/blob/main/BCM/CaseStudies/TheBARTModelofRiskTaking.ipynb)
+# of pymc-resources (MIT licence). See the [case studies](index.md) for the credit. We
+# added the Gamma priors and the outputs for the questions.
+
+# %% tags=["remove_input"]
 import importlib.metadata
 import sys
 
@@ -671,5 +647,5 @@ for package in ("elicito", "pymc", "jax", "numpyro"):
 # %% [markdown]
 # ## References
 #
-# - Lee, M. D., & Wagenmakers, E.-J. (2013). *Bayesian Cognitive Modeling: A
-#   Practical Course*. Cambridge University Press.
+# - Lee, M. D., & Wagenmakers, E.-J. (2013). *Bayesian Cognitive Modeling: A Practical
+#   Course*. Cambridge University Press.
