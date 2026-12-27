@@ -28,7 +28,7 @@ See https://oprypin.github.io/mkdocs-literate-nav/
     - [A panel of experts](further-background/panel-of-experts.md)
 - [Development](development.md)
     - [Package architecture](further-background/architecture.ipynb)
-- Function reference
+- [Function reference](reference/index.md)
     - [Supported PyMC functions](reference/pymc-supported-functions.md)
-    - [API reference](api/elicito/)
+    - [All modules](api/elicito/)
 - [Changelog](changelog.md)
