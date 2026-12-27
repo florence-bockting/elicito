@@ -64,8 +64,9 @@ docs-strict:  ## build the docs strictly (e.g. raise an error on warnings, this 
 docs-serve:  ## serve the docs locally
 	uv run mkdocs serve
 
-# The doc pages that are notebooks: every .py file with a jupytext header
-PAGES ?= $(shell grep -rl --include='*.py' 'jupytext:' docs | grep -v ipynb_checkpoints | sort)
+# The doc pages that are notebooks: every .py file with a jupytext header.
+# The case studies that still import TensorFlow cannot run; the site hides them.
+PAGES ?= $(shell grep -rl --include='*.py' 'jupytext:' docs | grep -v ipynb_checkpoints | xargs grep -LE '^(import|from) tensorflow' | sort)
 
 .PHONY: docs-notebooks
 docs-notebooks:  ## run the doc pages and update their notebooks (slow); one page: make docs-notebooks PAGES=docs/tutorials/getting-started-param.py

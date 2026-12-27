@@ -2,8 +2,8 @@
 
 Versions follow [Semantic Versioning](https://semver.org/) (`<major>.<minor>.<patch>`).
 
-Backward incompatible (breaking) changes will only be introduced in major versions
-with advance notice in the **Deprecations** section of releases.
+Before version 1.0, a minor version can contain breaking changes.
+Each release lists them in the section **Breaking Changes**.
 
 <!--
 You should *NOT* be adding new changelog entries to this file,
