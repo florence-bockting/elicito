@@ -334,7 +334,12 @@ src = [
     "src",
 ]
 # these pages end a plot call with a semicolon, which ruff removes
-extend-exclude = ["docs/tutorials/*.py", "docs/how-to-guides/use-discrete-rv.py"]
+extend-exclude = [
+    "docs/tutorials/*.py",
+    "docs/how-to-guides/share-a-hyperparameter.py",
+    "docs/how-to-guides/use-custom-query.py",
+    "docs/how-to-guides/use-discrete-rv.py",
+]
 target-version = "py39"
 line-length = 88
 

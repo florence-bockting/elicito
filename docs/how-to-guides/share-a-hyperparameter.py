@@ -15,9 +15,9 @@
 # %% [markdown]
 # # Share a hyperparameter
 #
-# Two priors can share one hyperparameter.
-# In this guide, the means of two groups share one prior scale.
-# The model then has three hyperparameters instead of four.
+# This guide shows how two priors can share one hyperparameter. Use this if the
+# expert knows the average of each group, but expects the same uncertainty in
+# all groups. The model then has fewer hyperparameters to learn.
 
 # %% [markdown]
 # ## Imports
@@ -31,44 +31,26 @@ import numpyro.distributions as dist
 import elicito as el
 
 # %% [markdown]
-# ## The generative model
+# ## Write the model
 #
-# The outcomes $y_a$ and $y_b$ are normal, with means $\mu_a$ and $\mu_b$
-# and standard deviation 1.
+# The outcomes $y_a$ and $y_b$ of two groups are normal, with the means $\mu_a$
+# and $\mu_b$ and the standard deviation 1.
 
 
 # %%
-class Model:
-    """Normal outcomes of two groups"""
-
-    def __call__(self, mu_a: Any, mu_b: Any, *, key: Any) -> dict[str, Any]:
-        """
-        Simulate the outcomes of both groups
-
-        Parameters
-        ----------
-        mu_a, mu_b
-            one draw of the group means
-
-        key
-            JAX random key of this draw
-
-        Returns
-        -------
-        :
-            dictionary with the model outputs
-        """
-        key_a, key_b = jax.random.split(key)
-        ya = dist.Normal(loc=mu_a, scale=1.0).sample(key_a)
-        yb = dist.Normal(loc=mu_b, scale=1.0).sample(key_b)
-        return dict(ya=ya, yb=yb)
+def model(mu_a: Any, mu_b: Any, *, key: Any) -> dict[str, Any]:
+    """Simulate one outcome in each group, for one draw of the means"""
+    key_a, key_b = jax.random.split(key)
+    y_a = dist.Normal(mu_a, 1.0).sample(key_a)
+    y_b = dist.Normal(mu_b, 1.0).sample(key_b)
+    return dict(y_a=y_a, y_b=y_b)
 
 
 # %% [markdown]
-# ## The shared hyperparameter
+# ## Share the hyperparameter
 #
-# Give the hyperparameter the same name in both priors.
-# Set `shared=True` in both.
+# Create the hyperparameter with `el.hyper` and `shared=True`. Then use it in both
+# priors:
 
 # %%
 scale = el.hyper("s", shared=True)
@@ -76,30 +58,29 @@ parameters = {
     "mu_a": el.prior(dist.Normal, loc="m_a", scale=scale),
     "mu_b": el.prior(dist.Normal, loc="m_b", scale=scale),
 }
-targets = [
-    el.quantiles("ya", probs=(0.25, 0.50, 0.75)),
-    el.quantiles("yb", probs=(0.25, 0.50, 0.75)),
-]
 
 # %% [markdown]
-# ## Training
+# The priors have three hyperparameters: `m_a`, `m_b` and the shared `s`.
 #
-# The answers come from an oracle.
-# Its priors are $\mu_a \sim \text{Normal}(5, 2)$ and $\mu_b \sim \text{Normal}(10, 2)$.
+# ## Fit the model
+#
+# The expert gives the quartiles of the outcome in each group:
 
 # %%
-expert = el.expert.simulator(
-    ground_truth={"mu_a": dist.Normal(5.0, 2.0), "mu_b": dist.Normal(10.0, 2.0)}
-)
-eliobj = el.Elicit(
-    Model(), targets, parameters, seeds=(2025,), epochs=400, verbose=False
-)
-fit = eliobj.fit(expert)
+targets = [
+    el.quantiles("y_a", probs=(0.25, 0.50, 0.75)),
+    el.quantiles("y_b", probs=(0.25, 0.50, 0.75)),
+]
+expert_data = {"y_a": [3.5, 5.0, 6.5], "y_b": [8.5, 10.0, 11.5]}
+
+eliobj = el.Elicit(model, targets, parameters, epochs=400, verbose=False)
+fit = eliobj.fit(expert_data)
 fit
 
 # %% [markdown]
-# The summary lists three hyperparameters.
-# The learned values must be near $m_a = 5$, $m_b = 10$ and $s = 2$.
+# The summary lists `s` once. Both priors use this value.
+#
+# Compare the quartiles of the learned prior with the answers of the expert:
 
 # %%
-fit.plot.hyperparameter(cols=3, figsize=(8, 2.4))
+fit.plot.elicits(cols=2, figsize=(6, 2.6));
