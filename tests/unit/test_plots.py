@@ -2,8 +2,11 @@
 Tests for plotting functions
 """
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
+import xarray as xr
 
 import elicito as el
 
@@ -368,3 +371,27 @@ def test_the_marginals_plot_draws_one_replication_of_a_deep_prior():
     assert len(subfigs) == 2
     titles = [[ax.get_title() for ax in subfig.axes] for subfig in subfigs]
     assert titles == [["mean(beta0)", "mean(sigma)"], ["sd(beta0)", "sd(sigma)"]]
+
+
+def test_prior_averaging_gives_a_lower_loss_a_larger_weight():
+    loss = xr.DataArray([[1.0], [0.0], [3.0]], dims=("replication", "epoch"))
+    history = SimpleNamespace(loss=SimpleNamespace(total_loss=loss))
+    eliobj = SimpleNamespace(results=SimpleNamespace(history_stats=history))
+    # the prior samples of each seed are the index of the seed
+    draws = np.arange(3.0)[:, None, None] * np.ones((3, 2, 5))
+    prior = xr.Dataset({"theta": (("replication", "batch", "draw"), draws)})
+
+    weights, averaged, *_ = el.plots._model_averaging(
+        eliobj,
+        weight_factor=1.0,
+        success=[0, 1, 2],
+        n_sim=2000,
+        seed=0,
+        samples=xr.DataTree.from_dict({"prior": prior}),
+    )
+
+    expected = np.exp([-1.0, 0.0, -3.0])
+    np.testing.assert_allclose(weights, expected / expected.sum())
+    # the averaged prior takes most samples from the seed with the lowest loss
+    seeds, counts = np.unique(averaged[:, 0, 0], return_counts=True)
+    assert seeds[counts.argmax()] == 1
