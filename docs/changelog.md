@@ -21,6 +21,117 @@ from the examples given in that link.
 
 <!-- towncrier release notes start -->
 
+## Expert prior elicitation method v0.10.0 (2026-12-27)
+
+### ⚠️ Breaking Changes
+
+- + elicito now runs on JAX, NumPyro, optax and Equinox instead of TensorFlow.
+  + Python 3.11 is no longer supported. JAX needs Python 3.12 or later.
+  + The generative model takes one draw of the parameters by name and a JAX
+    random `key`, for example `model(beta0, sigma, *, key)`. elicito runs it for
+    every draw with `jax.vmap`. The argument `prior_samples` and the argument
+    `seed` are gone.
+  + A callable `output=` of `el.quantiles` and `el.identity` also runs for one
+    draw. Set `per_draw=False` to give it all draws at once.
+  + `el.prior(family, **hyperparameters)` replaces `el.parameter`. The
+    `parameters` of `Elicit` are a dict keyed by the name of the parameter. The
+    family is a NumPyro distribution. The constraint of a hyperparameter comes
+    from the family. A repeated hyperparameter name needs `shared=True`, and
+    the same constraint in each prior. A hyperparameter on the simplex, such
+    as `probs` of `dist.CategoricalProbs`, raises a `ValueError`.
+  + `Elicit` rejects a hyperparameter that is a vector or a matrix. The fit could
+    not learn one.
+  + `el.flow(num_layers=3, width=128, depth=2, act_norm=True)` replaces
+    `el.networks`. A parameter of a deep prior is `el.prior()`, or
+    `el.prior(lower=0.0)` for a positive one. A deep prior needs at least two
+    parameters: with one, the flow is affine and the prior stays Gaussian.
+  + `optimizer=` takes an optax `GradientTransformation`. The string `"adam"`
+    is `optax.adam(0.1)`. Keras optimizers are no longer accepted.
+  + Exact initial values, `el.initializer(hyperparams=...)`, are on the
+    scale of the hyperparameter, not on the unconstrained scale. A scale must
+    then be positive. `el.parameters.LowerBound`, `UpperBound` and
+    `DoubleBound` are gone. A missing hyperparameter raises a `ValueError`.
+  + The learned weights of a parametric prior are keyed by the name of the
+    hyperparameter.
+  + `el.losses.L2` is the mean norm of the rows. It no longer grows with `B`.
+  + The Gaussian kernel of `el.losses.MMD2` divides by `sigma**2`, not by
+    `sigma`.
+  + `el.quantiles` computes median-unbiased quantiles (Hyndman and Fan type 8).
+  + `el.utils.gumbel_softmax_trick` needs a `key`. It takes a likelihood of any
+    batch shape.
+  + `el.models.one_forward_simulation` is gone. Use
+    `el.models.simulate_and_elicit`, which takes the same arguments.
+  + All random numbers changed. The same seed gives other results than in
+    elicito 0.9.
+  + `eliobj.save()` writes a netCDF file (`.nc`) with data only: the results,
+    the answers, a fitted panel and the number settings. It holds no code.
+    `el.load(file, eliobj)` takes the `eliobj` built again from code, with the
+    same model, targets and priors, and returns a copy with the saved results.
+    Other priors, other targets, another flow, another method or, for a panel
+    of several experts, another pool raise a `ValueError`; other number settings
+    warn. A change in the code of the model, of a callable `output`, of a custom
+    query or of a loss is not detected.
+    The new dependencies are `h5netcdf` and `h5py`.
+  + A file saved with elicito 0.9 or older is a pickle and does not load.
+    `el.load` raises a `ValueError`.
+  + `scipy` is now a required dependency, because NumPyro imports it. The
+    extra `elicito[scipy]` is gone.
+  + `elicito.adapter.pymc.parameters(model)` returns a dict of `el.prior` specs,
+    keyed by the name of the parameter. A given `parameters=` with a PyMC model
+    is such a dict too.
+  + The model that `elicito.adapter.pymc.model(model)` returns computes one draw:
+    it takes the priors by name and a `key`. A symbolic random variable, such
+    as a Wishart, may now depend on a free random variable. ([#71](https://github.com/florence-bockting/elicito/pull/71))
+
+### 🆕 Features
+
+- `optimizer="cmaes"` now restarts a stalled run with twice the population
+  (IPOP-CMA-ES). A run stalls if it gains less than 1 % of its best loss in 10
+  generations. The runs share the budget of `epochs`. Each history point is now
+  the best point found so far. Set `cmaes=dict(restarts=False)` for one run. ([#73](https://github.com/florence-bockting/elicito/pull/73))
+- The summary of a fit shows the time that `fit()` took. `fit.summary().attrs["fit_time"]` holds the time in seconds, and `save()` keeps it. ([#76](https://github.com/florence-bockting/elicito/pull/76))
+- Added `panel.plot`, the plots of a pooled panel with the names of the experts, for example `panel.plot.elicits()`. Added the time of all fits to the summary of a panel, and `panel.fit_time`, which holds it in seconds. ([#78](https://github.com/florence-bockting/elicito/pull/78))
+
+### 🎉 Improvements
+
+- CMA-ES is faster on the CPU than in elicito 0.9, and Adam is slower. CMA-ES scores all candidates of a generation
+  in one compiled call, also in the CMA-ES initializer. A restart has a larger
+  generation: it takes one call for each population of the first run. Gradient
+  descent runs up to 25 epochs in one compiled call, so the epochs reuse the
+  memory of that call. The stored time of an epoch is now the average time of the
+  epochs in its call. On the getting-started tutorials, a CMA-ES generation takes
+  41 ms instead of 74 ms in elicito 0.9, and an Adam epoch of the deep prior takes
+  334 ms instead of 250 ms. The outputs of a gradient fit (prior samples, elicited
+  statistics, target quantities) now belong to the returned hyperparameters, not
+  to the values one step before them. A new how-to guide shows an XLA setting
+  that makes the training of a deep prior about a quarter faster on the CPU. ([#72](https://github.com/florence-bockting/elicito/pull/72))
+
+### 🐛 Bug Fixes
+
+- `plots.prior_averaging()` showed the weight bars only up to 0.2. The axis now shows the full bars by default. `plots.priorpredictive()` now labels the x-axis with the name of the target. ([#75](https://github.com/florence-bockting/elicito/pull/75))
+- `plots.marginals()` now labels its panels with the parameter names. ([#77](https://github.com/florence-bockting/elicito/pull/77))
+- `plots.loss()` no longer draws a legend above ten targets. The legend covered the plot, and its colours repeated. ([#78](https://github.com/florence-bockting/elicito/pull/78))
+- Fixed the weights of `plots.prior_averaging`: the seed with the lowest loss now gets the largest weight. Before, the seed with the highest loss got it, so earlier averaged priors of a fit with several seeds are wrong. A negative `weight_factor` now raises a `ValueError`. ([#88](https://github.com/florence-bockting/elicito/pull/88))
+
+### 📚 Improved Documentation
+
+- The notebook pages of the documentation no longer show stray words after each code block. The code blocks are wider. ([#74](https://github.com/florence-bockting/elicito/pull/74))
+- Rewrote the first tutorial with a simpler model and an explanation of each result. The tutorials and the PyMC guide check a learned prior against the expert data, not against the hyperparameters of the simulated expert. ([#75](https://github.com/florence-bockting/elicito/pull/75))
+- Rewrote the tutorial on joint priors. The expert now expects a correlation between two parameters, so the tutorial shows what a joint prior adds. ([#77](https://github.com/florence-bockting/elicito/pull/77))
+- Rewrote the tutorial on a panel of experts, and showed the tutorials as cards with pictures. ([#78](https://github.com/florence-bockting/elicito/pull/78))
+- Rewrote the guide on saving and loading. One function builds the `eliobj` for the fit and for `el.load`, and the guide shows what `el.load` checks. ([#79](https://github.com/florence-bockting/elicito/pull/79))
+- Rewrote the README. It now explains who `elicito` is for, shows a complete example, compares related software, and says where to get help. The citation file now points to the software paper. ([#80](https://github.com/florence-bockting/elicito/pull/80))
+- Rewrote the how-to guides on the generative model and on discrete likelihoods, and showed the how-to guides as cards in groups. ([#81](https://github.com/florence-bockting/elicito/pull/81))
+- Shortened the home page, rewrote the how-to guides on custom elicitation techniques and shared hyperparameters, and showed the background pages as cards. ([#82](https://github.com/florence-bockting/elicito/pull/82))
+- Rewrote the BART case study: it now shows how to notice that a question does not fix the prior, and how to choose a better one. ([#83](https://github.com/florence-bockting/elicito/pull/83))
+- Rewrote the human growth case study: it now shows why to ask an expert about heights instead of parameters, and why to show the expert the whole growth curve. ([#84](https://github.com/florence-bockting/elicito/pull/84))
+- Rewrote the memory retention case study: it now shows what to do when the answers of the expert do not fit the model, so that the learned prior is a compromise. ([#85](https://github.com/florence-bockting/elicito/pull/85))
+- Removed seven case studies from the documentation, because they still used TensorFlow. The start page of the case studies now shows the lesson of each of the three remaining ones. The section "Reference" is now called "Function reference". ([#86](https://github.com/florence-bockting/elicito/pull/86))
+- Added a start page to the function reference. It lists the functions by task, with one line for each function and a link to its full entry. ([#87](https://github.com/florence-bockting/elicito/pull/87))
+- Rewrote two background pages. The page on the maximum mean discrepancy now explains what the default loss measures, and no longer claims that the scale has no effect. The page on the initialization now uses one short example. ([#89](https://github.com/florence-bockting/elicito/pull/89))
+- Split the development page into a guide for contributors and a guide for releases. The page on the package architecture moved from the background pages to the same section. The changelog page now says that a minor version can contain breaking changes before version 1.0. ([#90](https://github.com/florence-bockting/elicito/pull/90))
+
+
 ## Expert prior elicitation method v0.9.0 (2026-11-09)
 
 ### 📚 Improved Documentation
