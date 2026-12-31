@@ -400,3 +400,88 @@ def test_prior_averaging_gives_a_lower_loss_a_larger_weight():
 def test_prior_averaging_rejects_a_negative_weight_factor(fitted_eliobj):
     with pytest.raises(ValueError, match="weight_factor must be 0 or more"):
         el.plots.prior_averaging(fitted_eliobj, weight_factor=-1.0)
+
+
+def _with_outlier(eliobj):
+    """Draws of a standard normal for each parameter; the last one gets a 1000"""
+    samples = eliobj.sample()
+    prior = samples["prior"].to_dataset().copy(deep=True)
+    rng = np.random.default_rng(0)
+    for name in prior.data_vars:
+        prior[name].values = rng.normal(size=prior[name].shape)
+    last = list(prior.data_vars)[-1]
+    prior[last].values.flat[0] = 1000.0
+    samples = samples.copy(deep=True)
+    samples["prior"] = xr.DataTree(prior)
+    return samples
+
+
+def test_prior_joint_shows_the_central_range_and_keeps_all_draws(fitted_eliobj):
+    samples = _with_outlier(fitted_eliobj)
+
+    _, axes = el.plots.prior_joint(fitted_eliobj, samples=samples)
+
+    # the density and the pairs share the range of the outlier parameter
+    assert axes[2, 2].get_xlim()[1] < 5.0
+    assert axes[0, 2].get_xlim() == axes[2, 2].get_xlim()
+    # the row sets the y axis of a pair
+    assert axes[0, 1].get_ylim() == pytest.approx(axes[0, 0].get_xlim())
+    # the draws are not removed, only outside of the axes
+    assert axes[0, 2].lines[0].get_xdata().max() == pytest.approx(1000.0)
+    assert axes[2, 2].lines[0].get_xdata().max() > 900.0
+
+
+def test_prior_marginals_shows_the_central_range(fitted_eliobj):
+    samples = _with_outlier(fitted_eliobj)
+
+    _, axes = el.plots.prior_marginals(fitted_eliobj, samples=samples)
+
+    assert axes[2].get_xlim()[1] < 5.0
+    assert axes[2].lines[0].get_xdata().max() > 900.0
+
+
+@pytest.mark.parametrize("plot", ["prior_joint", "prior_marginals"])
+def test_the_figure_says_that_draws_are_outside_of_the_axes(fitted_eliobj, plot):
+    samples = _with_outlier(fitted_eliobj)
+    last = list(samples["prior"].data_vars)[-1]
+
+    fig, _ = getattr(el.plots, plot)(fitted_eliobj, samples=samples)
+
+    note = fig.get_supxlabel()
+    assert "central 99%" in note
+    # the parameter with the outlier, and its largest draw
+    assert last in note
+    assert "1000" in note
+
+
+@pytest.mark.parametrize("plot", ["prior_joint", "prior_marginals"])
+def test_central_none_shows_all_draws(fitted_eliobj, plot):
+    samples = _with_outlier(fitted_eliobj)
+
+    fig, axes = getattr(el.plots, plot)(fitted_eliobj, samples=samples, central=None)
+
+    assert np.ravel(axes)[-1].get_xlim()[1] > 900.0
+    assert fig.get_supxlabel() == ""
+
+
+@pytest.mark.parametrize("central", [0.0, 1.5, 99])
+def test_an_invalid_central_range_raises(fitted_eliobj, central):
+    with pytest.raises(ValueError, match="'central' must be"):
+        el.plots.prior_joint(fitted_eliobj, central=central)
+
+
+@pytest.mark.parametrize(
+    "low, high, text",
+    [
+        (0.000442, 106.2, "0 to 106"),
+        (-11.152, 61.63, "-11.2 to 61.6"),
+        (0.01234, 0.98765, "0.012 to 0.988"),
+        (-0.0004, 1000.0, "0 to 1000"),
+        (1.0, 2.34567e8, "1 to 2.35e+08"),
+    ],
+)
+def test_the_range_in_the_note_has_three_digits(low, high, text):
+    """the larger end sets the precision of both ends"""
+    from elicito.plots import _format_range
+
+    assert _format_range(low, high) == text

@@ -18,6 +18,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# parameters that the note about extreme draws names
+MAX_NOTED = 3
+
 
 def _plot_density(ax: Any, values: Any, name: str, **line_kwargs: Any) -> None:
     """
@@ -93,6 +96,76 @@ def _plot_density(ax: Any, values: Any, name: str, **line_kwargs: Any) -> None:
         return
 
     ax.plot(grid, pdf, **line_kwargs)
+
+
+def _check_central(central: float | None) -> None:
+    """Raise if central is not a share of the draws"""
+    if central is not None and not 0.0 < central <= 1.0:
+        msg = f"'central' must be larger than 0 and at most 1, or None. Got {central}."
+        raise ValueError(msg)
+
+
+def _axis_limits(
+    draws: list[np.ndarray[Any, Any]], central: float
+) -> tuple[float, float] | None:
+    """
+    Limits of an axis that shows the central share of the draws
+
+    Each entry of ``draws`` is one replication; the limits cover all of them.
+    A margin on both sides keeps a peak at a bound visible. Without a spread
+    there are no limits.
+    """
+    finite = [d[np.isfinite(d)].astype(np.float64) for d in draws]
+    tails = [(1.0 - central) / 2.0, (1.0 + central) / 2.0]
+    ranges = [np.quantile(d, tails) for d in finite if len(d) > 0]
+    if not ranges:
+        return None
+    low = float(min(r[0] for r in ranges))
+    high = float(max(r[1] for r in ranges))
+    if not high > low:
+        return None
+    margin = 0.05 * (high - low)
+    return low - margin, high + margin
+
+
+def _format_range(low: float, high: float) -> str:
+    """Write a range with three digits; the larger end sets the precision"""
+    largest = max(abs(low), abs(high))
+    if not 1e-3 <= largest < 1e5:  # noqa: PLR2004
+        return f"{low:.3g} to {high:.3g}"
+    decimals = max(0, 2 - int(np.floor(np.log10(largest))))
+    # adding zero turns -0.0 into 0.0
+    ends = [round(end, decimals) + 0.0 for end in (low, high)]
+    return " to ".join(f"{end:.{decimals}f}" for end in ends)
+
+
+def _note_central(
+    fig: Any,
+    central: float,
+    draws: dict[str, list[np.ndarray[Any, Any]]],
+    limits: dict[str, tuple[float, float] | None],
+) -> None:
+    """
+    Write below the figure that some draws are outside of the axes
+
+    The note names each parameter with a draw that is further from the axis
+    than the axis is wide.
+    """
+    far = []
+    for name, limit in limits.items():
+        if limit is None:
+            continue
+        values = np.concatenate([d[np.isfinite(d)] for d in draws[name]])
+        low, high = float(values.min()), float(values.max())
+        width = limit[1] - limit[0]
+        if low < limit[0] - width or high > limit[1] + width:
+            far.append(f"{name} ({_format_range(low, high)})")
+    note = f"The axes show the central {100 * central:.3g}% of the draws."
+    if far:
+        shown = ", ".join(far[:MAX_NOTED])
+        more = f" and {len(far) - MAX_NOTED} more" if len(far) > MAX_NOTED else ""
+        note += f"\nExtreme draws outside, full range: {shown}{more}"
+    fig.supxlabel(note, fontsize="x-small", color="dimgrey")
 
 
 def initialization(
@@ -454,12 +527,13 @@ def _select_params(name_params: list[str], params: list[str] | None) -> list[str
     return list(params)
 
 
-def prior_joint(
+def prior_joint(  # noqa: PLR0912, PLR0913
     eliobj: Any,
     idx: int | list[int] | None = None,
     titles: list[str] | None = None,
     params: list[str] | None = None,
     samples: Any = None,
+    central: float | None = 0.99,
     **kwargs: dict[Any, Any],
 ) -> tuple["matplotlib.figure.Figure", list["matplotlib.axes.Axes"]]:
     """
@@ -487,6 +561,11 @@ def prior_joint(
     samples : xr.DataTree, optional
         result of :func:`elicito.elicit.Elicit.sample`. If None, the plot runs one
         forward simulation of its own.
+    central : float, optional
+        share of the draws of each parameter that the axes show, between 0 and
+        1. The density uses all draws, and a note below the figure gives the
+        range of extreme draws. The default is ``0.99``. ``None`` shows all
+        draws.
     **kwargs : any, optional
         additional keyword arguments that can be passed to specify
         `plt.subplots() <https://matplotlib.org/stable/api/_as_gen/matplotlib.pyplot.subplots.html>`_
@@ -510,10 +589,13 @@ def prior_joint(
 
         A name in 'params' is not a model parameter.
 
+        'central' is not larger than 0 and at most 1.
+
     AttributeError
         eliobj has not been fitted yet.
 
     """
+    _check_central(central)
     try:
         import matplotlib as mpl
         import matplotlib.pyplot as plt
@@ -554,6 +636,7 @@ def prior_joint(
         n_params, n_params, constrained_layout=True, squeeze=False, **kwargs
     )
     colors = cmap(np.linspace(0, 1, len(idx)))
+    draws: dict[str, list[Any]] = {name: [] for name in name_params}
     for c, k in enumerate(idx):
         # reshape samples by merging batches and number of samples
         priors = (
@@ -565,6 +648,7 @@ def prior_joint(
             .values
         )
         for i in range(n_params):
+            draws[name_params[i]].append(priors[i, :])
             _plot_density(
                 axs[i, i], priors[i, :], name_params[i], color=colors[c], lw=2
             )
@@ -582,17 +666,28 @@ def prior_joint(
             axs[j, i].set_axis_off()
             axs[i, j].grid(color="lightgrey", linestyle="dotted", linewidth=1)
             axs[i, j].spines[["right", "top"]].set_visible(False)
+    if central is not None:
+        limits = {name: _axis_limits(draws[name], central) for name in name_params}
+        for i, name in enumerate(name_params):
+            if limits[name] is not None:
+                # the column sets the x axis, the row sets the y axis of a pair
+                for row in range(i + 1):
+                    axs[row, i].set_xlim(limits[name])
+                for col in range(i + 1, n_params):
+                    axs[i, col].set_ylim(limits[name])
+        _note_central(fig, central, draws, limits)
     fig.suptitle("Learned joint prior", fontsize="medium")
 
     return fig, axs
 
 
-def prior_marginals(
+def prior_marginals(  # noqa: PLR0913
     eliobj: Any,
     cols: int = 4,
     titles: list[str] | None = None,
     params: list[str] | None = None,
     samples: Any = None,
+    central: float | None = 0.99,
     **kwargs: Any,
 ) -> tuple["matplotlib.figure.Figure", np.ndarray[Any, Any]]:
     """
@@ -617,6 +712,11 @@ def prior_marginals(
     samples : xr.DataTree, optional
         result of :func:`elicito.elicit.Elicit.sample`. If None, the plot runs one
         forward simulation of its own.
+    central : float, optional
+        share of the draws of each parameter that the axes show, between 0 and
+        1. The density uses all draws, and a note below the figure gives the
+        range of extreme draws. The default is ``0.99``. ``None`` shows all
+        draws.
     **kwargs : any, optional
         additional keyword arguments that can be passed to specify
         `plt.subplots() <https://matplotlib.org/stable/api/_as_gen/matplotlib.pyplot.subplots.html>`_
@@ -637,7 +737,10 @@ def prior_marginals(
 
     ValueError
         A name in 'params' is not a model parameter.
+
+        'central' is not larger than 0 and at most 1.
     """
+    _check_central(central)
     samples = _get_samples(eliobj, samples)
     _, parallel, n_reps = _check_parallel(eliobj)
     # check chains that yield NaN
@@ -658,6 +761,8 @@ def prior_marginals(
 
     fig, axes = _setup_grid(rows, cols, **kwargs)
 
+    draws: dict[str, list[Any]] = {name: [] for name in name_params}
+    limits: dict[str, tuple[float, float] | None] = {}
     for j, (ax, title) in enumerate(zip(axes, titles)):
         for i in success:
             priors = (
@@ -668,9 +773,14 @@ def prior_marginals(
                 .to_array()
                 .values
             )
+            draws[name_params[j]].append(priors[j, :])
             _plot_density(
                 ax, priors[j, :], name_params[j], color="black", lw=2, alpha=0.5
             )
+        if central is not None:
+            limits[name_params[j]] = _axis_limits(draws[name_params[j]], central)
+            if limits[name_params[j]] is not None:
+                ax.set_xlim(limits[name_params[j]])
 
         ax.set_title(f"{title}", fontsize="small")
         ax.tick_params(axis="y", labelsize="x-small")
@@ -680,6 +790,8 @@ def prior_marginals(
         ax.grid(color="lightgrey", linestyle="dotted", linewidth=1)
         ax.spines[["right", "top"]].set_visible(False)
 
+    if central is not None:
+        _note_central(fig, central, draws, limits)
     fig.suptitle("Learned marginal priors", fontsize="medium")
 
     return fig, axes
