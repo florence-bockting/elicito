@@ -210,6 +210,7 @@ Please also cite the paper of the method that you use:
 
 To cite a specific version, use its DOI from
 [Zenodo](https://doi.org/10.5281/zenodo.15241852), for example
+[v0.11.0](https://doi.org/10.5281/zenodo.25853004),
 [v0.10.0](https://doi.org/10.5281/zenodo.25696379),
 [v0.6.0](https://doi.org/10.5281/zenodo.15671710),
 [v0.5.1](https://doi.org/10.5281/zenodo.15452973),
