@@ -615,6 +615,7 @@ class Elicit:
             self.temp_results,
             self.trainer,
             self.parameters,
+            self.targets,
             self.expert,
         )
         # wall time of all replications, with the initialization

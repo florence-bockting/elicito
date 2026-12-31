@@ -123,9 +123,9 @@ class ParametricPrior:
         trainable_vars: Any,
     ) -> None:
         """Add the method-specific entries to the results."""
-        # one list per epoch, in the order of the hyperparameter history,
-        # which is the order of the trainable values
-        names = list(trainable_vars)
+        # one list per epoch, in the order of the hyperparameter history. The
+        # compiled training sorts the trainable values, so their order differs.
+        names = list(res_ep["hyperparameter"])
         res_ep["hyperparameter_gradient"] = [
             [np.asarray(gradients[name]) for name in names]
             for gradients in gradients_ep
