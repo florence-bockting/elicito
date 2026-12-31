@@ -112,8 +112,9 @@ def _axis_limits(
     Limits of an axis that shows the central share of the draws
 
     Each entry of ``draws`` is one replication; the limits cover all of them.
-    A margin on both sides keeps a peak at a bound visible. Without a spread
-    there are no limits.
+    A margin on both sides keeps a peak at a bound visible. If the central
+    draws are all equal, the margin comes from the size of their value.
+    Without a finite draw there are no limits.
     """
     finite = [d[np.isfinite(d)].astype(np.float64) for d in draws]
     tails = [(1.0 - central) / 2.0, (1.0 + central) / 2.0]
@@ -122,10 +123,25 @@ def _axis_limits(
         return None
     low = float(min(r[0] for r in ranges))
     high = float(max(r[1] for r in ranges))
-    if not high > low:
-        return None
-    margin = 0.05 * (high - low)
+    margin = 0.05 * ((high - low) or abs(low) or 1.0)
     return low - margin, high + margin
+
+
+def _set_xlimits(axes: Any, limits: dict[str, tuple[float, float] | None]) -> None:
+    """
+    Set the x axis of one panel per parameter
+
+    Panels that share an axis, with ``sharex=True``, get one range that covers
+    the limits of all of them. ``limits`` then holds this range.
+    """
+    own = dict(zip(axes, limits.values()))
+    for ax, name in zip(axes, list(limits)):
+        if own[ax] is None:
+            continue
+        siblings = ax.get_shared_x_axes().get_siblings(ax)
+        shared = [limit for s in siblings if (limit := own.get(s)) is not None]
+        limits[name] = min(lim[0] for lim in shared), max(lim[1] for lim in shared)
+        ax.set_xlim(limits[name])
 
 
 def _format_range(low: float, high: float) -> str:
@@ -779,8 +795,6 @@ def prior_marginals(  # noqa: PLR0913
             )
         if central is not None:
             limits[name_params[j]] = _axis_limits(draws[name_params[j]], central)
-            if limits[name_params[j]] is not None:
-                ax.set_xlim(limits[name_params[j]])
 
         ax.set_title(f"{title}", fontsize="small")
         ax.tick_params(axis="y", labelsize="x-small")
@@ -791,6 +805,7 @@ def prior_marginals(  # noqa: PLR0913
         ax.spines[["right", "top"]].set_visible(False)
 
     if central is not None:
+        _set_xlimits(axes, limits)
         _note_central(fig, central, draws, limits)
     fig.suptitle("Learned marginal priors", fontsize="medium")
 

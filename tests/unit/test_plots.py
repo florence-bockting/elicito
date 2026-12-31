@@ -464,6 +464,56 @@ def test_central_none_shows_all_draws(fitted_eliobj, plot):
     assert fig.get_supxlabel() == ""
 
 
+@pytest.mark.parametrize("value", [0.0, 2.0])
+@pytest.mark.parametrize("plot", ["prior_joint", "prior_marginals"])
+def test_a_collapsed_parameter_has_a_central_range(fitted_eliobj, plot, value):
+    """the central draws are all equal, but one draw is far outside"""
+    samples = _with_outlier(fitted_eliobj)
+    last = list(samples["prior"].data_vars)[-1]
+    draws = samples["prior"][last].values
+    draws[draws < 1000.0] = value
+
+    fig, axes = getattr(el.plots, plot)(fitted_eliobj, samples=samples)
+
+    low, high = np.ravel(axes)[-1].get_xlim()
+    assert value - 1.0 < low < value < high < value + 1.0
+    assert "1000" in fig.get_supxlabel()
+
+
+@pytest.mark.parametrize(
+    "plot, kwargs",
+    [
+        ("prior_joint", {}),
+        ("prior_marginals", {}),
+        ("prior_marginals", {"sharex": True}),
+    ],
+)
+def test_a_parameter_without_finite_draws_keeps_the_figure(fitted_eliobj, plot, kwargs):
+    samples = _with_outlier(fitted_eliobj)
+    last = list(samples["prior"].data_vars)[-1]
+    samples["prior"][last].values[:] = np.inf
+
+    fig, axes = getattr(el.plots, plot)(fitted_eliobj, samples=samples, **kwargs)
+
+    # the other parameters keep their central range
+    assert np.ravel(axes)[0].get_xlim()[1] < 5.0
+    assert last not in fig.get_supxlabel()
+
+
+def test_panels_with_a_shared_axis_show_the_range_of_every_panel(fitted_eliobj):
+    samples = _with_outlier(fitted_eliobj)
+    first = next(iter(samples["prior"].data_vars))
+    samples["prior"][first].values += 100.0
+
+    _, axes = el.plots.prior_marginals(fitted_eliobj, samples=samples, sharex=True)
+
+    low, high = axes[0].get_xlim()
+    # the first panel is around 100, the others are around 0
+    assert low < -2.0 and high > 102.0
+    # the draw of 1000 is still outside
+    assert high < 200.0
+
+
 @pytest.mark.parametrize("central", [0.0, 1.5, 99])
 def test_an_invalid_central_range_raises(fitted_eliobj, central):
     with pytest.raises(ValueError, match="'central' must be"):
