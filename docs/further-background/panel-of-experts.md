@@ -1,5 +1,9 @@
 # A panel of experts
 
+!!! warning
+    **Experimental:** the fit of a panel is not yet validated in simulation
+    studies. The API can change.
+
 This page explains how `elicito` learns one prior from several experts.
 The tutorial [A prior for a panel of experts][a-prior-for-a-panel-of-experts] shows the steps.
 

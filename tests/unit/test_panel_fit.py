@@ -2,10 +2,13 @@
 Tests of the fit of a panel of experts
 """
 
+import warnings
+
 import numpyro.distributions as dist
 import pytest
 
 import elicito as el
+from elicito import exceptions
 from elicito.elicit import _is_panel
 from elicito.fit import Fit, Panel
 
@@ -46,6 +49,17 @@ def test_a_dict_of_dicts_is_a_panel():
 def test_a_mixed_dict_raises():
     with pytest.raises(ValueError, match="mix answers and experts"):
         _is_panel({"expert 1": {"y": [0.0, 1.0, 2.0]}, "y": [0.0, 1.0, 2.0]})
+
+
+def test_a_panel_warns_that_it_is_experimental():
+    with pytest.warns(exceptions.ExperimentalWarning, match="panel of experts"):
+        _eliobj().fit(EXPERTS)
+
+
+def test_one_expert_gives_no_experimental_warning():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", exceptions.ExperimentalWarning)
+        _eliobj().fit(EXPERTS["expert 1"])
 
 
 def test_a_pool_for_one_expert_warns():

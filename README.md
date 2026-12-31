@@ -40,13 +40,14 @@ researchers who develop and compare elicitation methods.
 
 ## Features
 
-- **Models**: write the generative model in JAX with NumPyro, or use a PyMC model.
+- **Models**: write the generative model in JAX with NumPyro, or use a PyMC model
+  (experimental).
 - **Questions**: ask about parameters, about outcomes, or about any quantity that
   the model can compute, such as R². Ask for quantiles, correlations, or a
   custom summary.
 - **Priors**: learn an independent parametric prior for each parameter, or a
   joint non-parametric prior with a normalizing flow.
-- **Experts**: use the answers of one expert or of a panel of experts.
+- **Experts**: use the answers of one expert or of a panel of experts (experimental).
 - **Diagnostics**: plot the loss, the learned prior, and its fit to the expert's answers.
 
 ## Installation
@@ -68,7 +69,7 @@ Some features need optional dependencies:
 
 ```sh
 pip install "elicito[plots]"  # plots, with matplotlib and arviz-stats
-pip install "elicito[pymc]"   # support for PyMC models
+pip install "elicito[pymc]"   # support for PyMC models (experimental)
 pip install "elicito[full]"   # all optional dependencies
 ```
 

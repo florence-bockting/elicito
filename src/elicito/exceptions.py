@@ -5,6 +5,29 @@ Exceptions that are used throughout
 from __future__ import annotations
 
 
+class ExperimentalWarning(UserWarning):
+    """
+    Raised when an experimental feature is used
+
+    The feature is not yet validated in simulation studies, and its API can
+    change in any release.
+    """
+
+    def __init__(self, feature: str) -> None:
+        """
+        Initialise the warning
+
+        Parameters
+        ----------
+        feature
+            The name of the feature, as the subject of the message
+        """
+        super().__init__(
+            f"{feature} is experimental. It is not yet validated in simulation"
+            " studies, and its API can change."
+        )
+
+
 class MissingOptionalDependencyError(ImportError):
     """
     Raised when an optional dependency is missing

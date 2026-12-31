@@ -14,7 +14,7 @@ behind `elicito` and the reasons for its design.
 
     How the default loss compares the answers of the expert with the simulations.
 
--   **[A panel of experts](panel-of-experts.md)**
+-   **[A panel of experts](panel-of-experts.md)** (experimental)
 
     How `elicito` learns one prior from several experts who do not agree.
 

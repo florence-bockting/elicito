@@ -31,7 +31,7 @@ Start with the first one: the other two build on it.
 
 -   ![Prior of each expert and the population prior](../graphics/getting-started-panel-goal.png){ .whole }
 
-    **[A panel of experts](multiple-experts.ipynb)**
+    **[A panel of experts](multiple-experts.ipynb)** (experimental)
 
     Learn a prior for each of five experts who do not agree, and one
     population prior for the panel.
