@@ -20,7 +20,7 @@ If you are new to `elicito`, start with the [tutorials](../tutorials/index.md).
 
     Learn a prior for a model of counts, such as a Binomial.
 
--   **[Use a PyMC model](use-pymc-model.ipynb)**
+-   **[Use a PyMC model](use-pymc-model.ipynb)** (experimental)
 
     Learn the priors of a PyMC model, and write them back into it.
 

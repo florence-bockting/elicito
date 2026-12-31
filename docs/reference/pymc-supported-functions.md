@@ -1,5 +1,9 @@
 # Supported PyMC functions
 
+!!! warning
+    **Experimental:** the PyMC adapter is not yet validated in simulation
+    studies. The API can change.
+
 The PyMC adapter translates a PyMC model into a JAX model of one draw. It
 translates each PyTensor operation (op) of the model graph with one rule.
 This page lists the functions that have a rule. The column *Op* gives the

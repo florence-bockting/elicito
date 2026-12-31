@@ -15,6 +15,9 @@
 # %% [markdown]
 # # A prior for a panel of experts
 #
+# > **Experimental:** the fit of a panel is not yet validated in simulation
+# > studies. The API can change.
+#
 # In this tutorial, we learn a prior for a linear regression from the data of
 # five experts. The experts do not agree. `elicito` learns a prior for each
 # expert, and one prior for the whole panel: the **population prior**.

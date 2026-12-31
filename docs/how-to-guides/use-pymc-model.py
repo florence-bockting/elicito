@@ -15,6 +15,9 @@
 # %% [markdown]
 # # Use a PyMC model
 #
+# > **Experimental:** the PyMC adapter is not yet validated in simulation
+# > studies. The API can change.
+#
 # Write the generative model once, in PyMC. `elicito` reads the priors from
 # the PyMC model, learns their hyperparameters from the expert, and writes the
 # learned values back. The same PyMC model then fits the data with the
