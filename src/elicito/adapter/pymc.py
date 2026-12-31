@@ -16,7 +16,7 @@ The adapter needs Python 3.12 or later and the extra `elicito[pymc]`.
 
 import warnings
 from collections import Counter
-from typing import Any
+from typing import Any, Literal
 
 import jax.numpy as jnp
 import numpy as np
@@ -25,6 +25,7 @@ from numpyro.distributions import constraints
 
 from elicito.adapter._pytensor import _op_key, translate
 from elicito.exceptions import ExperimentalWarning, MissingOptionalDependencyError
+from elicito.fit import Fit
 from elicito.specs import hyper, prior
 from elicito.types import Parameter
 
@@ -270,7 +271,9 @@ def _model(model: Any) -> type:
     return PyMCModel
 
 
-def set_hyperparameters(model: Any, eliobj: Any, replication: int = 0) -> None:
+def set_hyperparameters(
+    model: Any, eliobj: Any, replication: int | Literal["best"] = "best"
+) -> None:
     """
     Write the learned hyperparameters into the PyMC model
 
@@ -287,11 +290,14 @@ def set_hyperparameters(model: Any, eliobj: Any, replication: int = 0) -> None:
         fitted Elicit object
 
     replication
-        index of the replication. A [`Fit`][elicito.fit.Fit] also accepts
-        ``"best"``.
+        index of the replication. The default ``"best"`` is the replication
+        with the lowest loss.
 
     Raises
     ------
+    AttributeError
+        the Elicit object has not been fitted yet
+
     MissingOptionalDependencyError
         pymc is not installed
     """
@@ -302,4 +308,8 @@ def set_hyperparameters(model: Any, eliobj: Any, replication: int = 0) -> None:
             "adapter.pymc", requirement="pymc"
         ) from exc
 
+    if replication == "best" and not isinstance(eliobj, Fit):
+        # Elicit.hyperparameters() takes an index only, and an unfitted
+        # eliobj has no best replication: let it raise its own error
+        replication = Fit(eliobj).best() if hasattr(eliobj, "results") else 0
     pm.set_data(eliobj.hyperparameters(replication), model=model)
