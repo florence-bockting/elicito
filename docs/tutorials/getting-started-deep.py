@@ -171,19 +171,24 @@ network = el.flow(num_layers=3, width=64, depth=2)
 #
 # - `network` tells `elicito` to learn a joint prior.
 # - `optimizer` is an [optax](https://optax.readthedocs.io) optimizer. A flow has
-#   many weights, so we use gradient descent with a small learning rate.
-#   The clipping limits the size of each step.
+#   many weights, so we use gradient descent. The learning rate starts at 0.001 and
+#   falls to zero. The clipping limits the size of each step.
 # - `epochs` is the number of gradient steps.
 
 # %%
+EPOCHS = 1500
+
 eliobj = el.Elicit(
     model,
     targets,
     parameters,
     network=network,
-    optimizer=optax.chain(optax.clip_by_global_norm(1.0), optax.adam(0.0001)),
+    optimizer=optax.chain(
+        optax.clip_by_global_norm(1.0),
+        optax.adam(optax.cosine_decay_schedule(0.001, EPOCHS)),
+    ),
     seeds=(2025,),
-    epochs=500,
+    epochs=EPOCHS,
 )
 eliobj
 
@@ -191,7 +196,7 @@ eliobj
 # Notice the first line of the summary. The flow has about 53,000 weights. The
 # parametric prior of the first tutorial has five hyperparameters.
 #
-# Now, we start the training. It takes one to two minutes.
+# Now, we start the training. It takes about four minutes.
 
 # %%
 fit = eliobj.fit(expert)
@@ -254,9 +259,15 @@ plt.close(fig)
 # This is the plot from the introduction. The cloud of `beta0` and `beta1` is
 # tilted, as the expert expects. Independent priors cannot show this.
 #
-# Notice also the density of `sigma`: a peak at zero and a second bump. We chose no
-# prior family, so no family makes the density smooth, and the expert data do
-# not rule out this shape. If you need a certain shape, use a parametric prior.
+# Notice also two details that the expert did not ask for: a small peak of `sigma` at
+# zero, and a few very large values. We chose no prior family, so no family makes the
+# density smooth, and the expert data hardly limit these regions. For example, the
+# highest quantile that we ask for is 95%. If you need a certain shape, use a
+# parametric prior.
+#
+# The axes show the central 99% of the draws of each parameter. The note below the
+# plot gives the full range of the parameters with extreme draws. They are part of the
+# prior. To see them, use `fit.plot.prior_joint(central=None)`.
 #
 # ## Next steps
 #
