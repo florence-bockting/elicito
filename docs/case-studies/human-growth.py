@@ -259,7 +259,7 @@ def learn_prior(answers: dict[str, list[float]]) -> Any:
         growth_model,
         [el.quantiles(name, probs=PROBS) for name in answers],
         parameters,
-        cmaes={"sigma0": 1.0},
+        cmaes={"sigma0": 0.5},
         seeds=(1, 2, 3),
         epochs=2000,
         B=32,
@@ -346,10 +346,10 @@ def plot_curves(*fits: Any, titles: tuple[str, ...]) -> None:
 print_answers(fit_three, answers)
 
 # %% [markdown]
-# The medians match well: the largest difference is 4 cm, for seed 2 at 10 years. At 2.5
-# years, the priors are wider than the answers. We come back to this below.
+# The medians match well: the largest difference is 1 cm. At 2.5 years, the priors are
+# wider than the answers. We come back to this below.
 #
-# So the prior looks good, and the three seeds agree. Can we use it?
+# So the prior looks good, and the three seeds agree on the heights. Can we use it?
 #
 # ## Show the expert the whole curve
 #
@@ -400,7 +400,7 @@ plot_curves(fit_three, fit, titles=("three heights", "with the growth spurt"))
 
 # %% [markdown]
 # Now all three seeds predict the growth that we know from real boys: it slows down
-# until the age of 10, and has a peak of 8 to 9 cm per year at about 13.5 years. Do the
+# until the age of 10, and has a peak of about 8 cm per year at 13.5 years. Do the
 # priors still match the answers?
 
 # %% tags=["remove_input"]
@@ -413,14 +413,14 @@ print_answers(fit, answers)
 # - **Height at 2.5 years:** the prior is too wide. Its 80 % interval goes from about 83
 #   to 100 cm, but the expert said 87 to 96 cm.
 # - **Age of the spurt:** the prior is too narrow. Its 80 % interval goes from about
-#   13.1 to 13.8 years, but the expert said 12.6 to 14.6 years.
+#   13.1 to 13.9 years, but the expert said 12.6 to 14.6 years.
 #
 # More training would probably not help, because the two answers pull the prior in
 # different directions. In the learned prior, boys differ mostly in $h_*$. This
 # parameter moves the whole curve up or down by the same number of cm, but real boys
 # differ less at 2.5 years than at 17.5 years. If we also let the turning point vary as
-# much as the expert says, the 80 % interval at 2.5 years becomes even wider, from 79 to
-# 103 cm.
+# much as the expert says, the 80 % interval at 2.5 years becomes even wider, from 78 to
+# 104 cm.
 #
 # ## Check the ages that we did not ask about
 #
@@ -516,7 +516,7 @@ for name, label in LABELS.items():
 #
 # If the root does not exist, the curve has no growth spurt. The code then sets the root
 # to 0, so the age has no meaning for this boy. Under the learned priors, this happens
-# for at most 0.1 % of the boys, too few to change the quantiles.
+# for at most 0.2 % of the boys, too few to change the quantiles.
 #
 # ### Changes to the model of Hartmann et al.
 #

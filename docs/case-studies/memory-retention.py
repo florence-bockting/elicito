@@ -431,15 +431,15 @@ for prior, idata in posteriors.items():
 
 # %% [markdown]
 # The prior makes a small difference. The posterior mean of the decay rate is 0.35 with
-# the prior of the book, and 0.32 with the elicited prior. The 90 % interval is slightly
+# the prior of the book, and 0.33 with the elicited prior. The 90 % interval is slightly
 # narrower with the elicited prior.
 #
-# The elicited prior has a mean decay rate of 0.16. So the three participants forget
+# The elicited prior has a mean decay rate of 0.17. So the three participants forget
 # faster than the expert expects: participants 2 and 3 lose at least half of the items
 # in the first 4 seconds.
 #
-# The sampler reports one divergence for each prior. We compared the posterior means
-# with an exact calculation on a grid, and they agree.
+# The sampler reports one divergence, with the prior of the book. We compared the
+# posterior means with an exact calculation on a grid, and they agree.
 #
 # ## Does the model fit the data?
 #
@@ -476,7 +476,7 @@ for i, row in enumerate(recalled):
 
 # %% [markdown]
 # Not completely. Participant 1 recalls more items than the model predicts at the delays
-# 2 to 12, and participant 3 recalls fewer at the delays 1 and 2. The model has one
+# 2 to 12, and participant 3 recalls fewer at the delay 1. The model has one
 # curve for all participants, so no prior can remove this misfit. The book continues
 # with a model in which each participant has a different curve (chapter 10.2).
 #

@@ -93,7 +93,7 @@ expert_data = {
 # %% [markdown]
 # ## Fit with CMA-ES
 #
-# CMA-ES needs no gradient, so the model needs no change. The fit takes about
+# CMA-ES needs no gradient, so the model needs no change. The fit takes one to
 # two minutes:
 
 # %%
