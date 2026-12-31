@@ -141,3 +141,65 @@ def test_the_summary_of_an_unfitted_deep_prior_counts_the_weights_of_the_flow():
     eliobj = build(network=el.flow(num_layers=2, width=8, depth=1))
 
     assert f"Model hyperparameters: {_num_weights(eliobj)}\n" in repr(eliobj)
+
+
+def _far_and_near_fit(**kwargs):
+    """
+    The target "far" misses the expert by 200, and "near" almost matches
+
+    Neither the targets nor the hyperparameters are in alphabetical order,
+    which is the order that JAX gives to the keys of a dict.
+    """
+
+    def two_outcomes(a, b, *, key):
+        return dict(near=a, far=b)
+
+    eliobj = el.Elicit(
+        two_outcomes,
+        [
+            el.quantiles("near", probs=(0.25, 0.5, 0.75), weight=2.0),
+            el.quantiles("far", probs=(0.25, 0.5, 0.75), weight=0.5),
+        ],
+        {
+            "a": el.prior(dist.Normal, loc="z_loc", scale="y_scale"),
+            "b": el.prior(dist.Normal, loc="d_loc", scale="c_scale"),
+        },
+        seeds=(1,),
+        epochs=2,
+        verbose=False,
+        **kwargs,
+    )
+    fit = eliobj.fit({"near": [-1.0, 0.0, 1.0], "far": [199.0, 200.0, 201.0]})
+    return fit.results["history_stats"]
+
+
+ADAM = dict(
+    optimizer=optax.adam(1e-3),
+    initializer=el.initializer(
+        "sobol",
+        iterations=1,
+        distribution=el.initializers.uniform(radius=1.0, mean=0.0),
+    ),
+)
+
+
+@pytest.mark.parametrize("kwargs", [{}, ADAM], ids=["cmaes", "adam"])
+def test_each_loss_has_the_name_of_its_target(kwargs):
+    loss = _far_and_near_fit(**kwargs)["loss"].to_dataset().isel(epoch=-1)
+
+    assert float(loss["far"].item()) > 100.0
+    assert float(loss["near"].item()) < 10.0
+    total = 2.0 * loss["near"].item() + 0.5 * loss["far"].item()
+    assert loss["total_loss"].item() == pytest.approx(total, rel=1e-5)
+
+
+def test_each_gradient_has_the_name_of_its_hyperparameter():
+    rate = 0.01
+    history = _far_and_near_fit(**(ADAM | dict(optimizer=optax.sgd(rate))))
+    hyper = history["hyperparameter"].to_dataset().isel(replication=0)
+
+    # a location has no constraint, so one step moves it by -rate * gradient
+    for name in ("z_loc", "d_loc"):
+        step = hyper[name].diff("epoch").item()
+        gradient = hyper[f"grad_{name}"].isel(epoch=1).item()
+        assert step == pytest.approx(-rate * gradient, rel=1e-2)
