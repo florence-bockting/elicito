@@ -9,6 +9,9 @@ import jax.numpy as jnp
 
 from elicito.types import Target
 
+# queries whose values are summaries of the draws of one batch
+SUMMARIES = ("quantiles", "pearson_correlation")
+
 
 def preprocess(elicited_statistics: dict[str, jax.Array]) -> dict[str, jax.Array]:
     """
@@ -57,6 +60,12 @@ def indiv_loss(
     """
     Compute the individual loss between expert data and model-simulated data.
 
+    Quantiles and correlations are averaged over the batches first, and the
+    loss compares this average with the answers of the expert. A loss for each
+    batch would contain the sampling error of the batch, which more batches
+    cannot reduce. The values of the other queries can be draws, so they
+    keep one loss for each batch.
+
     Parameters
     ----------
     elicit_expert
@@ -80,13 +89,16 @@ def indiv_loss(
     for tar in targets:
         name = tar["name"]
         loss_function = tar["loss"]
+        training = elicit_training[name]
+        if tar["query"]["name"] in SUMMARIES:
+            training = jnp.mean(training, axis=0, keepdims=True)
         # broadcast expert loss to training data-shape
         elicit_expert_brdcst = jnp.broadcast_to(
             elicit_expert[name],
-            shape=(elicit_training[name].shape[0], elicit_expert[name].shape[1]),
+            shape=(training.shape[0], elicit_expert[name].shape[1]),
         )
         # compute loss
-        indiv_loss = loss_function(elicit_expert_brdcst, elicit_training[name])
+        indiv_loss = loss_function(elicit_expert_brdcst, training)
         indiv_losses.append(indiv_loss)
 
     return indiv_losses

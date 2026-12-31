@@ -54,8 +54,8 @@
 # $k(x, y) = \exp\left(-(x - y)^2 / (2 \sigma^2)\right)$. You must then choose its width
 # $\sigma$.
 #
-# During the training, `elicito` computes this loss for each target and each batch of
-# simulations. It takes the mean over the batches, and adds up the targets with their
+# During the training, `elicito` first takes the mean of the simulated quantiles over the
+# batches. It then computes this loss for each target, and adds up the targets with their
 # weights.
 
 # %%

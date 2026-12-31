@@ -7,7 +7,7 @@ import jax.numpy as jnp
 import pytest
 
 from elicito.losses import L2, MMD2, indiv_loss, preprocess, spread_penalty, total_loss
-from elicito.specs import identity
+from elicito.specs import correlation, custom, identity, quantiles
 
 X = jnp.array([[0.0, 1.0, 2.0], [1.0, 1.0, 1.0]])
 Y = jnp.array([[0.5, 1.5, 3.0], [0.0, 2.0, 4.0]])
@@ -142,3 +142,33 @@ def test_loss_has_a_finite_gradient_that_is_not_zero(name):
     grad = jax.grad(LOSSES[name], argnums=1)(X, Y)
     assert jnp.all(jnp.isfinite(grad))
     assert jnp.any(grad != 0.0)
+
+
+# two batches that scatter around the answers of the expert
+ANSWERS = jnp.array([[0.0, 1.0, 2.0]])
+SCATTERED = ANSWERS + jnp.array([[-0.3], [0.3]])
+
+
+@pytest.mark.parametrize("loss", [MMD2(kernel="energy"), L2])
+@pytest.mark.parametrize("query", [quantiles, correlation])
+def test_summaries_are_averaged_over_the_batches_before_the_loss(query, loss):
+    """the noise of one batch must not enter the loss"""
+    targets = [query("a", loss=loss)]
+    (value,) = indiv_loss({"a": ANSWERS}, {"a": SCATTERED}, targets)
+    assert float(value) == pytest.approx(0.0, abs=1e-3)
+
+
+@pytest.mark.parametrize(
+    "target",
+    [identity("a", loss=L2), custom("a", func=lambda a: a, loss=L2)],
+    ids=["identity", "custom"],
+)
+def test_other_queries_keep_one_loss_per_batch(target):
+    """their values can be draws, and the mean of draws is not a draw"""
+    (value,) = indiv_loss({"a": ANSWERS}, {"a": SCATTERED}, [target])
+    assert float(value) == pytest.approx(0.3 * 3**0.5, abs=1e-6)
+
+
+def test_total_loss_returns_the_summaries_of_every_batch():
+    *_, training = total_loss({"a": SCATTERED}, {"a": ANSWERS}, [quantiles("a")])
+    assert training["a"].shape == (2, 3)
