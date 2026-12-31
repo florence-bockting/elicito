@@ -12,6 +12,7 @@ from elicito import exceptions
 from elicito._checks import check_model
 from elicito.adapter import pymc as adapter_pymc
 from elicito.adapter._pytensor import translate
+from elicito.fit import Fit
 
 pm = pytest.importorskip("pymc")
 
@@ -432,15 +433,15 @@ def test_model_pickles_for_the_parallel_workers(toy_model):
     dumps(adapter_pymc.model(toy_model)())
 
 
-def test_fit_with_several_seeds(toy_model):
+def _fit_two_seeds(model):
     eliobj = el.Elicit(
-        model=toy_model,
+        model=model,
         targets=[el.quantiles("ypred", probs=(0.25, 0.5, 0.75))],
         seeds=(1, 2),
         epochs=2,
         verbose=False,
     )
-    eliobj.fit(
+    return eliobj.fit(
         el.expert.simulator(
             ground_truth={
                 "beta0": dist.Normal(5.0, 1.0),
@@ -450,5 +451,33 @@ def test_fit_with_several_seeds(toy_model):
             num_samples=1_000,
         )
     )
-    loss = eliobj.results["history_stats/loss"]["total_loss"].values
+
+
+def test_fit_with_several_seeds(toy_model):
+    fit = _fit_two_seeds(toy_model)
+    loss = fit.results["history_stats/loss"]["total_loss"].values
     assert np.isfinite(loss).all()
+
+
+def test_set_hyperparameters_writes_the_best_replication(toy_model, monkeypatch):
+    fit = _fit_two_seeds(toy_model)
+    # the best replication must not be the first one
+    monkeypatch.setattr(Fit, "best", lambda self: 1)
+    learned = [fit.hyperparameters(i) for i in range(2)]
+    assert learned[0]["mu0"] != pytest.approx(learned[1]["mu0"])
+
+    def written(fitted, **kwargs):
+        pm.set_data({name: 0.5 for name in learned[0]}, model=toy_model)
+        adapter_pymc.set_hyperparameters(toy_model, fitted, **kwargs)
+        return {name: float(toy_model[name].get_value()) for name in learned[0]}
+
+    for fitted in (fit, fit.eliobj):
+        assert written(fitted) == pytest.approx(learned[1])
+        assert written(fitted, replication="best") == pytest.approx(learned[1])
+        assert written(fitted, replication=0) == pytest.approx(learned[0])
+
+
+def test_set_hyperparameters_of_an_unfitted_eliobj_raises(toy_model):
+    eliobj = el.Elicit(toy_model, [el.identity("ypred")], dry_run=False)
+    with pytest.raises(AttributeError, match="No results found"):
+        adapter_pymc.set_hyperparameters(toy_model, eliobj)

@@ -10,7 +10,7 @@ This page lists the functions that have a rule. The column *Op* gives the
 name of the op in the graph.
 
 A function that is not in the list raises a `NotImplementedError` with the
-name of the op, for example `The adapter does not support the op Log1p.`
+name of the op, for example `The adapter does not support the op Cos.`
 
 See [Use a PyMC model][use-a-pymc-model] for the rules of the model.
 

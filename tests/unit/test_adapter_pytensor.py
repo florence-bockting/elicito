@@ -222,6 +222,14 @@ def test_docs_list_every_rule():
     assert listed == set(RULES)
 
 
+def test_docs_show_the_error_of_an_op_without_a_rule():
+    page = Path(__file__).parents[2] / "docs/reference/pymc-supported-functions.md"
+    [op] = re.findall(
+        r"`The adapter does not support the op (\w+)\.`", page.read_text()
+    )
+    assert op not in RULES
+
+
 def test_matrix_inverse_of_a_singular_matrix_is_nan():
     """a singular or NaN matrix gives NaN, and the other matrices their inverse"""
     m = pt.tensor3("m")
