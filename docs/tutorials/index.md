@@ -27,7 +27,7 @@ Start with the first one: the other two build on it.
     Learn a joint prior with a normalizing flow, without a prior family. The
     parameters can be correlated.
 
-    *The fit takes one to two minutes.*
+    *The fit takes about four minutes.*
 
 -   ![Prior of each expert and the population prior](../graphics/getting-started-panel-goal.png){ .whole }
 
