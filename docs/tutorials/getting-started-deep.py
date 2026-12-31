@@ -132,8 +132,9 @@ targets = [
 ]
 
 # %% [markdown]
-# The weights balance the targets. Without them, the correlations would dominate
-# the total loss at the start of the training, and $R^2$ would count little.
+# The weights set how much each target counts. At the start of the training, the
+# outcome quantiles dominate the total loss. The loss of $R^2$ is small, because
+# $R^2$ lies between 0 and 1. A weight of 10 makes it count more.
 #
 # ## Step 4: Get the expert data
 #
