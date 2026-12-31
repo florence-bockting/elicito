@@ -1,3 +1,5 @@
+import warnings
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -6,6 +8,7 @@ import optax
 import pytest
 
 import elicito as el
+from elicito import exceptions
 from elicito._checks import check_model
 from elicito.adapter import pymc as adapter_pymc
 from elicito.adapter._pytensor import translate
@@ -349,6 +352,32 @@ def test_elicit_reads_the_priors_of_a_pymc_model(toy_model):
     expected = list(adapter_pymc.parameters(toy_model))
     assert [p["name"] for p in eliobj.parameters] == expected
     check_model(eliobj.model, expected)
+
+
+def test_a_pymc_model_warns_that_it_is_experimental(toy_model):
+    with pytest.warns(exceptions.ExperimentalWarning, match="PyMC"):
+        el.Elicit(toy_model, [el.identity("y")], dry_run=False)
+
+
+def test_a_pymc_model_warns_once(toy_model):
+    """an update builds a new eliobj, but the user knows the warning already"""
+    with pytest.warns(exceptions.ExperimentalWarning):
+        eliobj = el.Elicit(toy_model, [el.identity("y")], dry_run=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", exceptions.ExperimentalWarning)
+        eliobj.update(epochs=2)
+
+
+def test_a_callable_model_gives_no_experimental_warning():
+    params = {"beta0": el.prior(dist.Normal, loc="mu0", scale="sigma0")}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", exceptions.ExperimentalWarning)
+        el.Elicit(
+            lambda beta0, *, key: dict(y=beta0),
+            [el.identity("y")],
+            params,
+            dry_run=False,
+        )
 
 
 def test_a_given_dict_of_priors_replaces_the_priors(toy_model):

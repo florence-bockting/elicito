@@ -369,7 +369,12 @@ class Fit:
 
 
 class Panel:
-    """Learned priors of a panel of experts"""
+    """
+    Learned priors of a panel of experts
+
+    The fit of a panel is experimental: it is not yet validated in simulation
+    studies, and its API can change.
+    """
 
     def __init__(  # noqa: PLR0913
         self,

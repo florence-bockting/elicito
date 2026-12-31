@@ -1,6 +1,9 @@
 """
 Adapter for PyMC models
 
+The adapter is experimental: it is not yet validated in simulation studies,
+and its API can change.
+
 Give a PyMC model to [`Elicit`][elicito.Elicit] as its `model`. `Elicit`
 then calls [`parameters`][elicito.adapter.pymc.parameters] to read the
 priors and [`model`][elicito.adapter.pymc.model] to translate the model.
