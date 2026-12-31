@@ -8,7 +8,7 @@ from typing import Any, Optional
 import numpy as np
 import xarray as xr
 
-from elicito.types import ExpertDict, Parameter, Trainer
+from elicito.types import ExpertDict, Parameter, Target, Trainer
 
 MAIN_DIMS = ["replication", "epoch"]
 """main dimensions for history result objects"""
@@ -313,7 +313,7 @@ def create_marginal_group(
     return marginal_group
 
 
-def create_loss_group(history: list[Any], results: list[Any]) -> xr.Dataset:
+def create_loss_group(history: list[Any], targets: list[Target]) -> xr.Dataset:
     """
     Create xr.Dataset for loss section
 
@@ -326,8 +326,8 @@ def create_loss_group(history: list[Any], results: list[Any]) -> xr.Dataset:
         results of fitted eliobj per epoch stored in a list of
         dictionaries
 
-    results :
-        results of fitted eliobj for the final epoch
+    targets :
+        target information from eliobj
 
     Returns
     -------
@@ -354,7 +354,9 @@ def create_loss_group(history: list[Any], results: list[Any]) -> xr.Dataset:
         obj=history,
         group="loss_component",
         dims=MAIN_DIMS,
-        names_subgroups=results[0]["loss_tensor_model"].keys(),
+        # the losses are in the order of the targets. A dict that a compiled
+        # function returns has sorted keys, so its order cannot name them.
+        names_subgroups=[tar["name"] for tar in targets],
     )
     loss_group = ds_loss.merge(ds_loss_comp)
 
@@ -666,11 +668,12 @@ def create_sample_tree(results: list[Any], parameters: list[Parameter]) -> xr.Da
     return res
 
 
-def create_datatree(
+def create_datatree(  # noqa: PLR0913
     history: list[Any],
     results: list[Any],
     trainer: Trainer,
     parameters: list[Parameter],
+    targets: list[Target],
     expert: ExpertDict,
 ) -> xr.DataTree:
     """
@@ -691,6 +694,9 @@ def create_datatree(
     parameters :
         parameter information from eliobj
 
+    targets :
+        target information from eliobj
+
     expert :
         eliobj expert dictionary
 
@@ -706,7 +712,7 @@ def create_datatree(
     coords = create_hist_corrds(history)
 
     # loss information across epochs
-    loss_ds = create_loss_group(history, results)
+    loss_ds = create_loss_group(history, targets)
 
     # time per epoch
     time_ds = to_dataarray(

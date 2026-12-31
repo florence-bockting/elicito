@@ -172,8 +172,9 @@ def test_history_records_the_constrained_values_per_epoch():
 
 def test_finalize_stores_the_learned_weights_as_numpy_arrays():
     output_res: dict = {}
+    res_ep = {"hyperparameter": METHOD.new_history(make_prior(), PARAMETERS)}
 
-    METHOD.finalize({}, output_res, [], INIT)
+    METHOD.finalize(res_ep, output_res, [], INIT)
 
     weights = output_res["learned_weights"]
     assert len(weights) == 3
