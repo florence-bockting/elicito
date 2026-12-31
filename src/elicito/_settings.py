@@ -10,6 +10,7 @@ from typing import Any
 
 import optax
 
+from elicito.exceptions import ExperimentalWarning
 from elicito.optimizers.cmaes import CMAES
 from elicito.specs import _name_priors
 from elicito.types import Parameter, Target, Trainer
@@ -34,11 +35,13 @@ def model(
     if pm is not None and isinstance(model, pm.Model):
         from elicito.adapter import pymc as adapter_pymc
 
+        # the caller is Elicit(), so level 3 is the line of the user
+        warnings.warn(ExperimentalWarning("The PyMC adapter"), stacklevel=3)
         if parameters is None:
-            return adapter_pymc.model(model)(), _name_priors(
-                adapter_pymc.parameters(model)
+            return adapter_pymc._model(model)(), _name_priors(
+                adapter_pymc._parameters(model)
             )
-        return adapter_pymc.model(model)(), _name_priors(parameters)
+        return adapter_pymc._model(model)(), _name_priors(parameters)
     if parameters is None:
         msg = (
             "A callable model needs parameters, a dict such as "

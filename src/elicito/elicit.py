@@ -31,6 +31,7 @@ from elicito import (
     utils,
 )
 from elicito._progress import SeedTable, run_in_worker
+from elicito.exceptions import ExperimentalWarning
 from elicito.fit import Fit, Panel
 from elicito.parameters._base import _constraints
 from elicito.parameters.priors import Priors
@@ -217,6 +218,7 @@ class Elicit:
             as keyword arguments, named after the keys of ``parameters``, and
             the keyword argument ``key``, a JAX PRNG key for the draw. Bind
             other model arguments with `functools.partial`.
+            The support for PyMC models is experimental.
 
         targets
             list of target quantities, specified with a target constructor
@@ -511,7 +513,7 @@ class Elicit:
             [`simulator`][elicito.specs.Expert.simulator].
             For a panel, give a dict of these answers, keyed by expert name.
             ``pool=`` of [`Elicit`][elicito.elicit.Elicit] sets how the panel
-            is fitted.
+            is fitted. The fit of a panel is experimental.
 
         overwrite
             replace the results of an earlier fit. Without it, a fitted eliobj
@@ -549,6 +551,9 @@ class Elicit:
             # check the answers before the old results are deleted
             for answers in experts.values():
                 _checks.check_expert(_expert(answers), self.targets, self.parameters)
+            warnings.warn(
+                ExperimentalWarning("The fit of a panel of experts"), stacklevel=2
+            )
             self._delete_results(overwrite)
             start = time.perf_counter()
             self.panel = self._fit_panel(experts)
