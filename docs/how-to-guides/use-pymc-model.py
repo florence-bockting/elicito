@@ -173,21 +173,21 @@ for r in range(5):
 # %% [markdown]
 # ## Check the replications
 #
-# The replications agree on the noise: all five learn `sigma2` between 6.5
-# and 6.8. The final loss of each replication shows if the search succeeded.
-# Here all five end between 0.93 and 0.97. A replication with a much higher
-# final loss has stopped in a poor region. `fit.best()` returns the
-# replication with the lowest loss.
+# The replications agree on the noise: all five learn `sigma2` between 6.8
+# and 6.91. The final loss of each replication shows if the search succeeded.
+# Here replications 1, 2 and 3 end between 0.07 and 0.09. Replications 0 and 4
+# end higher, at 0.23 and 0.20. `fit.best()` returns the replication with the
+# lowest loss.
 
 # %%
 print("final loss:", fit.summary()["loss"]["final_loss"].values.round(2))
 print("best replication:", fit.best())
 
 # %% [markdown]
-# Replication 2 has a low loss, but it learns `sigma0 = 0.02`: its prior of
-# `beta0` is almost a point mass. Different priors can give the same answers:
-# the targets do not tell the spread of `beta0` from the spread of `beta1`
-# and `sigma`.
+# Replication 0 has the highest loss, and it learns `sigma1 = 0.0`: its prior of
+# `beta1` is almost a point mass. A larger spread of `beta0` makes up for most of
+# this: its `sigma0` is 1.81, and replications 1 to 3 learn 0.8 to 1.16. So the
+# targets hardly tell the spread of `beta0` from the spread of `beta1`.
 #
 # Check the final loss of each replication before you use a prior. Use the
 # best replication, or compare the priors of the good ones.
@@ -249,8 +249,9 @@ pc_prior.add_legend("model")
 # %% [markdown]
 # The posteriors of the five elicited priors. The data have a noise of 2.
 # With all five priors, the posterior of `sigma` is near 2.3. With
-# replication 2, the posterior of `beta0` stays narrow: its prior holds
-# `beta0` near 4.9, and the data cannot move it.
+# replication 0, the posterior of `beta1` is almost a point mass: its prior
+# holds `beta1` near 1.92, and the data cannot move it. The posterior of
+# `beta0` is then also narrower than with the other priors.
 
 # %%
 pc_posterior = az.plot_dist(
