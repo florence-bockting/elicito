@@ -174,7 +174,7 @@ for r in range(5):
 # ## Check the replications
 #
 # The replications agree on the noise: all five learn `sigma2` between 6.8
-# and 6.9. The final loss of each replication shows if the search succeeded.
+# and 6.91. The final loss of each replication shows if the search succeeded.
 # Here replications 1, 2 and 3 end between 0.07 and 0.09. Replications 0 and 4
 # end higher, at 0.23 and 0.20. `fit.best()` returns the replication with the
 # lowest loss.
