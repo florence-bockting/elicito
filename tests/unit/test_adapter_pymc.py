@@ -359,10 +359,22 @@ def test_a_pymc_model_warns_that_it_is_experimental(toy_model):
         el.Elicit(toy_model, [el.identity("y")], dry_run=False)
 
 
+@pytest.mark.parametrize("function", [adapter_pymc.parameters, adapter_pymc.model])
+def test_a_direct_call_warns_that_it_is_experimental(function, toy_model):
+    with pytest.warns(exceptions.ExperimentalWarning, match="PyMC") as record:
+        function(toy_model)
+    # the warning points to the line of the user
+    assert record[0].filename == __file__
+
+
 def test_a_pymc_model_warns_once(toy_model):
     """an update builds a new eliobj, but the user knows the warning already"""
-    with pytest.warns(exceptions.ExperimentalWarning):
+    with pytest.warns(exceptions.ExperimentalWarning) as record:
         eliobj = el.Elicit(toy_model, [el.identity("y")], dry_run=False)
+    experimental = [
+        w for w in record if issubclass(w.category, exceptions.ExperimentalWarning)
+    ]
+    assert len(experimental) == 1
     with warnings.catch_warnings():
         warnings.simplefilter("error", exceptions.ExperimentalWarning)
         eliobj.update(epochs=2)

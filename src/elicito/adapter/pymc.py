@@ -14,6 +14,7 @@ the learned values into the PyMC model.
 The adapter needs Python 3.12 or later and the extra `elicito[pymc]`.
 """
 
+import warnings
 from collections import Counter
 from typing import Any
 
@@ -23,7 +24,7 @@ import numpyro.distributions as dist
 from numpyro.distributions import constraints
 
 from elicito.adapter._pytensor import _op_key, translate
-from elicito.exceptions import MissingOptionalDependencyError
+from elicito.exceptions import ExperimentalWarning, MissingOptionalDependencyError
 from elicito.specs import hyper, prior
 from elicito.types import Parameter
 
@@ -148,6 +149,12 @@ def parameters(model: Any) -> dict[str, Parameter]:
         an input of a prior is not a scalar `pm.Data` node, and it is not
         a constant
     """
+    warnings.warn(ExperimentalWarning("The PyMC adapter"), stacklevel=2)
+    return _parameters(model)
+
+
+def _parameters(model: Any) -> dict[str, Parameter]:
+    """Read the priors without the warning, for `Elicit`, which warns itself"""
     try:
         import pytensor  # noqa: F401
     except ImportError as exc:
@@ -215,6 +222,12 @@ def model(model: Any) -> type:
     NotImplementedError
         the adapter does not support an op of the model
     """
+    warnings.warn(ExperimentalWarning("The PyMC adapter"), stacklevel=2)
+    return _model(model)
+
+
+def _model(model: Any) -> type:
+    """Translate the model without the warning, for `Elicit`, which warns itself"""
     try:
         import pytensor  # noqa: F401
     except ImportError as exc:
