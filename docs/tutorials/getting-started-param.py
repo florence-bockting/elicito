@@ -190,7 +190,7 @@ expert = el.expert.simulator(ground_truth=expert_prior, num_samples=10_000)
 
 # %%
 eliobj = el.Elicit(
-    model, targets, parameters, seeds=(2025, 2026, 2027, 2028), epochs=800, kappa=0.1
+    model, targets, parameters, seeds=(2025, 2026, 2027, 2028), epochs=1600, kappa=0.1
 )
 eliobj
 
@@ -292,7 +292,7 @@ expert_data = {
 }
 
 eliobj_real = el.Elicit(
-    model, targets, parameters, seeds=(2025, 2026, 2027, 2028), epochs=800, kappa=0.1
+    model, targets, parameters, seeds=(2025, 2026, 2027, 2028), epochs=1600, kappa=0.1
 )
 fit_real = eliobj_real.fit(expert_data)
 
