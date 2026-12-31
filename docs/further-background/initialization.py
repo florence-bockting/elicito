@@ -176,10 +176,10 @@ for name, fit in fits.items():
     print(f"{name:<22}" + "".join(f"{value:8.2f}" for value in final))
 
 # %% [markdown]
-# From the box around 0 and with `cmaes`, all seeds reach a loss below 0.1. From the box
-# around -4, two of the three seeds stop at 0.47, and with `warmstart` all three do.
-# What does a loss of 0.47 mean? We compare the quantiles of the learned prior with the
-# answers of the expert, for the first seed:
+# From the box around 0 and with `cmaes`, all seeds reach a loss of about 0.01. From the
+# box around -4, two of the three seeds stop at about 0.46, both with `sobol` and with
+# `warmstart`. What does a loss of 0.46 mean? We compare the quantiles of the learned
+# prior with the answers of the expert, for the first seed:
 
 # %% tags=["remove_input"]
 print(f"{'quantile':<22}" + "".join(f"{p:8.0%}" for p in PROBS))
@@ -208,7 +208,7 @@ for name in ("sobol, box around 0", "sobol, box around -4"):
 #
 # The loss comes from random draws, so it also has a random error. If the signal is
 # smaller than this error, chance decides whether the training leaves the flat area.
-# Here, one seed left it.
+# Here, seed 1 left it, and seeds 0 and 2 did not.
 #
 # ## What each method does
 #
@@ -220,13 +220,14 @@ for name in ("sobol, box around 0", "sobol, box around -4"):
 # | `cmaes` | searches the whole box | you know little; use a wide box |
 #
 # A local search does not solve the problem of a bad region. Above, `warmstart` found
-# the right $\mu_0$ before the training started, but it stayed in the flat area. `cmaes`
-# found the best region because its box was wide enough to contain it.
+# the right $\mu_0$ before the training of the first seed started, but the training
+# stayed in the flat area. `cmaes` found the best region because its box was wide enough
+# to contain it.
 #
 # ## How to notice a bad start
 #
 # - **Fit several seeds.** If their final losses differ much, some seeds are stuck.
 # - **Compare the learned prior with the answers**, for example with
-#   `fit.plot.elicits()`. With `warmstart`, all three seeds agreed, but none of them
+#   `fit.plot.elicits()`. With `warmstart`, seeds 0 and 2 agreed, but neither of them
 #   matched the expert.
 # - **Try the default optimizer.** CMA-ES needs no start values from you.

@@ -275,17 +275,18 @@ def plot_priors(*fits: Any, titles: tuple[str, ...]) -> None:
 print_answers(fit_one, answers)
 
 # %% [markdown]
-# Yes: all three seeds match the expert exactly. However, this answer gives no
-# information about the consistency $\beta$. Therefore, the prior of $\beta$ is highly
-# underidentified:
+# Yes: seeds 1 and 3 match the expert exactly, and seed 2 misses one quantile by one
+# pump. However, this answer gives almost no information about the consistency $\beta$.
+# Therefore, the prior of $\beta$ is highly underidentified:
 
 # %% tags=["remove_input"]
 plot_priors(fit_one, titles=("one question",))
 
 # %% [markdown]
-# Each seed learns a different prior. The mean of $\beta$ is between 0.70 and 2.41. The
-# priors of seeds 1 and 2 have a peak at 0, which means that George often stops at
-# random. The prior of seed 3 has no such peak.
+# Each seed learns a different prior. The mean of $\beta$ is between 3.23 and 23.47. The
+# priors of seeds 1 and 3 have a peak at 0, which means that George often stops at
+# random. The prior of seed 2 says the opposite: almost all of its values are above 6,
+# so George almost always keeps to his plan. Its line is therefore flat in this figure.
 #
 # The reason is that two different players can make the same number of pumps. One plans
 # many pumps, but often stops too early. The other plans fewer pumps, and keeps to the
@@ -383,8 +384,8 @@ fit_three = learn_prior(answers)
 plot_priors(fit_one, fit_three, titles=("one question", "three questions"))
 
 # %% [markdown]
-# Now the three seeds learn similar priors. The mean of $\beta$ is between 0.95 and
-# 1.03, and no prior has a peak at 0. The spread still differs: seed 1 learns a narrower
+# Now the three seeds learn similar priors. The mean of $\beta$ is between 0.96 and
+# 1.07, and no prior has a peak at 0. The spread still differs: seed 3 learns a wider
 # prior than the others.
 #
 # ## Show the expert what the prior predicts
@@ -500,10 +501,10 @@ plt.show()
 
 # %% [markdown]
 # - **30 trials:** the prior makes a small difference. The 90 % interval of $\beta$ goes
-#   from 0.70 to 1.59 with the book prior, and from 0.72 to 1.48 with the elicited
+#   from 0.70 to 1.59 with the book prior, and from 0.73 to 1.45 with the elicited
 #   prior.
 # - **90 trials:** the prior hardly matters. The interval goes from 0.56 to 0.94 with
-#   the book prior, and from 0.59 to 0.95 with the elicited prior.
+#   the book prior, and from 0.61 to 0.95 with the elicited prior.
 #
 # The data have a larger effect than the prior: with either prior, the mean of $\beta$
 # is about 1.1 after 30 trials, and about 0.75 after 90 trials.
@@ -554,8 +555,8 @@ for name, label in (("gammap", "risk propensity"), ("beta", "consistency")):
 # %% [markdown]
 # ## What we learned
 #
-# - **Compare several seeds.** With one question, all seeds matched the expert, but they
-#   learned different priors.
+# - **Compare several seeds.** With one question, all seeds matched the expert well, but
+#   they learned different priors.
 # - **Test a question before you ask it.** Compute its answer for many parameter values.
 #   Choose a question whose answer changes with the underidentified parameter.
 # - **Show the expert what the prior predicts.** Here, this revealed a contradiction

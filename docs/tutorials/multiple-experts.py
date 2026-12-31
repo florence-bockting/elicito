@@ -207,8 +207,10 @@ panel.plot.loss(figsize=(7, 3));
 panel.plot.hyperparameter(cols=5, figsize=(10, 6));
 
 # %% [markdown]
-# The loss falls and then stays flat. For each hyperparameter, the four lines
-# end close together. The lines of `sigma0` meet only near the end.
+# The loss falls and then stays flat. For most hyperparameters, the four lines
+# end close together. The lines of `sigma0` do not: two end between 1 and 1.5,
+# and two end near 0. Different values of `sigma0` can reproduce the expert data
+# almost equally well.
 # Look at this plot before you lower `epochs`.
 #
 # The plot `mu0, expert 1` shows the offset of expert 1 from `mu0`.
