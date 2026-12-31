@@ -21,6 +21,20 @@ from the examples given in that link.
 
 <!-- towncrier release notes start -->
 
+## Expert prior elicitation method v0.11.0 (2026-12-31)
+
+### 🎉 Improvements
+
+- Marked the PyMC adapter and the fit of a panel of experts as experimental. They are not yet validated in simulation studies, and their API can change. Both now raise an `ExperimentalWarning`, which you can filter with `warnings.simplefilter("ignore", elicito.exceptions.ExperimentalWarning)`. ([#93](https://github.com/florence-bockting/elicito/pull/93))
+- Added the argument `central` to `el.plots.prior_joint()` and `el.plots.prior_marginals()`. By default, the axes now show the central 99% of the draws of each parameter, and a note below the figure gives the range of extreme draws. The density still uses all draws. `central=None` shows all draws, as before. ([#94](https://github.com/florence-bockting/elicito/pull/94))
+
+### 🐛 Bug Fixes
+
+- Fixed the order of two steps in the loss of quantiles and correlations. `elicito` now averages them over the batches first, and then computes the loss. Before, the sampling error of each batch stayed in the loss, and more batches could not reduce it. A new fit gives other results than before. The deep prior tutorial now uses a larger learning rate and more epochs, because its flow does not learn the correlations with the new loss and the earlier settings. ([#94](https://github.com/florence-bockting/elicito/pull/94))
+- Fixed the default of `elicito.adapter.pymc.set_hyperparameters()`. It now writes the replication with the lowest loss into the PyMC model, as `fit.hyperparameters()` returns it. Before, it wrote the first replication. Give `replication=0` for the old behaviour. ([#97](https://github.com/florence-bockting/elicito/pull/97))
+- Fixed the names of the target losses. If the targets were not in alphabetical order, the table `Loss by target`, `fit.plot.loss()` and `fit.results` showed the loss of one target under the name of another. The gradients of the hyperparameters in `fit.results` (`grad_...`) had the same error. The training, the total loss and the learned priors were correct. A results file that was saved before keeps the wrong names, so fit the `eliobj` again if you need them. ([#98](https://github.com/florence-bockting/elicito/pull/98))
+
+
 ## Expert prior elicitation method v0.10.0 (2026-12-27)
 
 ### ⚠️ Breaking Changes
